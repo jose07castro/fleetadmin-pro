@@ -84,7 +84,7 @@ import java.util.TimeZone;
 public class LocationTrackingService extends Service implements TextToSpeech.OnInitListener {
 
     private static final String TAG = "FleetGPS";
-    public static final String CHANNEL_ID = "fleet_gps_tracking_v2";
+    public static final String CHANNEL_ID = "fleet_gps_tracking_silent_v3";
     public static final String ALERT_CHANNEL_ID = "fleet_traffic_alerts_high";
     private static final int NOTIFICATION_ID = 7001;
     private static final int ALERT_NOTIFICATION_ID = 7002;
@@ -104,6 +104,10 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
     private static final long COOLDOWN_MS = 15 * 60 * 1000L; // 15 min entre avisos del mismo punto dinámico
     private static final int RADAR_PROXIMITY_RADIUS_M = 300; // 300 metros para fotomultas fijas (conciso)
     private static final long RADAR_COOLDOWN_MS = 15 * 60 * 1000L; // 15 min entre avisos de la misma cámara
+    private static final int MIN_MOVING_SPEED_KMH = 5;
+    private static final float CLOSE_PASS_THRESHOLD_M = 40.0f;
+    private static final float CLOSE_PASS_RECEDING_DELTA_M = 1.5f;
+    private static final long PASSED_COOLDOWN_MS = 120000L; // Cooldown estricto de 2 minutos tras pasar la cámara
     private final Map<String, Long> lastRadarAlertTimestamps = new HashMap<>();
 
     /**
@@ -1209,10 +1213,11 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
             prefix, locationName, distRounded, radar.speedLimit);
         Log.i(TAG, "📷 [RADAR NATIVO-MANDATORY] Primer aviso único (" + actualDistanceMeters + "m): \"" + message + "\"");
         wakeScreenForAlert();
-        postUrgentAlertNotification("📷 FOTOMULTA (MÁX " + radar.speedLimit + " km/h)", message);
+        // Eliminar cualquier notificación heads-up previa para que nunca tape el overlay transparente grande
+        cancelUrgentAlertNotification();
         speakMandatory(message);
 
-        // Píldora flotante compacta y transparente sobre GPS / Uber / DiDi
+        // Cartel flotante transparente grande sobre GPS / Uber / DiDi
         String overlayType = "COMUNAL_CUESTIONADO".equals(radar.tipoHomologacion) ? "radar_cuestionado" : "radar";
         showFloatingOverlay(radar.id, overlayType, radar.name, radar.desc != null ? radar.desc : "Control de velocidad",
                 radar.speedLimit, currentSpeedKmH, actualDistanceMeters, message);
@@ -1243,17 +1248,11 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                     : ((lastSpeed > 0f && (now - lastGPSTimestamp) < 5000L) ? lastSpeed : 0f);
             final int speedKmh = (speedKmhFloat < 3.0f) ? 0 : Math.round(speedKmhFloat);
 
-            // Limpiar cooldowns post-cruce expirados o ya fuera del radio
+            // Limpiar cooldowns post-cruce solo cuando hayan transcurrido >= 2 minutos completos
             for (java.util.Map.Entry<String, PassedCooldown> cdEntry : passedCooldownMap.entrySet()) {
                 String cId = cdEntry.getKey();
                 PassedCooldown cd = cdEntry.getValue();
-                RosarioRadars.StaticRadar cam = RosarioRadars.BY_ID.get(cId);
-                if (cd == null || cam == null) {
-                    passedCooldownMap.remove(cId);
-                    continue;
-                }
-                float distCd = (float) getDistanceInMeters(myLocation.getLatitude(), myLocation.getLongitude(), cam.lat, cam.lng);
-                if (distCd > (cd.entryRadius + 40f) || (now - cd.timestamp > 120000L) || distCd < (cd.closedDistance - 25f)) {
+                if (cd == null || (now - cd.timestamp) >= PASSED_COOLDOWN_MS) {
                     passedCooldownMap.remove(cId);
                 }
             }
@@ -1286,13 +1285,32 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                     state.distanciaAnterior = distanciaActual;
                 }
 
-                // 📍 REGLA 3: AUTO-CIERRE INMEDIATO AL CRUZAR LA CÁMARA (distanciaActual > distanciaAnterior + 10)
-                if (distanciaActual > state.distanciaAnterior + 10.0f) {
-                    Log.i(TAG, "📍 [RADAR NATIVO] Auto-cierre al cruzar cámara " + camera.name +
-                            ": actual=" + Math.round(distanciaActual) + "m > anterior=" + Math.round(state.distanciaAnterior) + "m + 10m");
+                // 📍 REGLA 3: AUTO-CIERRE INMEDIATO AL CRUZAR O ALEJARSE DE LA CÁMARA:
+                // - Ángulo entre rumbo del vehículo y cámara > 90° (cámara quedó detrás)
+                // - Distancia aumentando tras haber estado a < 40 m
+                // - Aumento neto > 10 m respecto al punto más cercano
+                float angleToCamera = -1.0f;
+                if (reliableBearing != null && speedKmh >= MIN_MOVING_SPEED_KMH) {
+                    Location camLoc = new Location("radar");
+                    camLoc.setLatitude(camera.lat);
+                    camLoc.setLongitude(camera.lng);
+                    float targetBearing = myLocation.bearingTo(camLoc);
+                    if (targetBearing < 0f) targetBearing += 360.0f;
+                    float diff = Math.abs(reliableBearing - targetBearing) % 360.0f;
+                    angleToCamera = diff > 180.0f ? 360.0f - diff : diff;
+                }
+                boolean cameraBehindByAngle = (angleToCamera > 90.0f);
+                boolean recedingAfterClosePass = (state.distanciaAnterior < CLOSE_PASS_THRESHOLD_M && distanciaActual > state.distanciaAnterior + CLOSE_PASS_RECEDING_DELTA_M);
+                boolean recedingGeneral = (distanciaActual > state.distanciaAnterior + 10.0f);
+
+                if (cameraBehindByAngle || recedingAfterClosePass || recedingGeneral) {
+                    Log.i(TAG, "📍 [RADAR NATIVO] Auto-cierre al cruzar/alejarse de " + camera.name +
+                            ": dist=" + Math.round(distanciaActual) + "m, min=" + Math.round(state.distanciaAnterior) +
+                            "m, ang=" + Math.round(angleToCamera) + "°");
                     passedCooldownMap.put(rId, new PassedCooldown(distanciaActual, now, state.entryRadius));
                     radarTrackingState.remove(rId);
                     stopAllAudio();
+                    cancelUrgentAlertNotification();
                     if (activeOverlayView != null && (activeOverlayRadarId == null || rId.equals(activeOverlayRadarId))) {
                         hideFloatingOverlay();
                     }
@@ -1328,6 +1346,17 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                 final int distRounded = Math.max(0, Math.round(activeDist));
                 final int speedLimit = cam.speedLimit;
                 final String overlayType = "COMUNAL_CUESTIONADO".equals(cam.tipoHomologacion) ? "radar_cuestionado" : "radar";
+
+                // Vehículo detenido (< 5 km/h): cortar audio y ocultar overlay sin seguir insistiendo
+                if (speedKmh < MIN_MOVING_SPEED_KMH) {
+                    st.isOverspeedActive = false;
+                    stopAllAudio();
+                    cancelUrgentAlertNotification();
+                    if (activeOverlayView != null && (activeOverlayRadarId == null || cam.id.equals(activeOverlayRadarId))) {
+                        hideFloatingOverlay();
+                    }
+                    return;
+                }
 
                 if (speedKmh <= speedLimit) {
                     // a) Silenciar inmediatamente la alarma continua de exceso de velocidad
@@ -1383,6 +1412,11 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
             // =========================================================================
             // 2. BUSCAR NUEVA DETECCIÓN DE CÁMARA DENTRO DEL RADIO (300m / 500m)
             // =========================================================================
+            // Si el vehículo está detenido (< 5 km/h), NO disparar nuevas alertas de fotomulta
+            if (speedKmh < MIN_MOVING_SPEED_KMH) {
+                return;
+            }
+
             RosarioRadars.StaticRadar bestRadar = null;
             float bestDist = Float.MAX_VALUE;
             int bestRadius = 300;
@@ -1402,7 +1436,7 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                     if (reliableBearing != null) {
                         CorridorResult cr = evaluateCorridor(myLocation, reliableBearing, radar, dist);
                         validApproach = cr.aligned && cr.alongTrack >= 12.0 && cr.alongTrack <= detectionRadius;
-                    } else if (!isColectora && speedKmh >= 4) {
+                    } else if (!isColectora && speedKmh >= MIN_MOVING_SPEED_KMH) {
                         validApproach = true;
                     }
 
@@ -1464,9 +1498,22 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                                 trafficTrackingState.put(alert.id, trState);
                             }
 
-                            // Auto-cierre al cruzar alerta dinámica (> distanciaAnterior + 10m)
-                            if (distance > trState.distanciaAnterior + 10.0f) {
+                            // Auto-cierre al cruzar/alejarse de alerta dinámica (> 90°, tras < 40m o > +10m)
+                            float angleToAlert = -1.0f;
+                            if (reliableBearing != null && speedKmh >= MIN_MOVING_SPEED_KMH) {
+                                Location alertLoc = new Location("alert");
+                                alertLoc.setLatitude(alert.lat);
+                                alertLoc.setLongitude(alert.lng);
+                                float alertBearing = myLocation.bearingTo(alertLoc);
+                                if (alertBearing < 0f) alertBearing += 360.0f;
+                                float diff = Math.abs(reliableBearing - alertBearing) % 360.0f;
+                                angleToAlert = diff > 180.0f ? 360.0f - diff : diff;
+                            }
+                            if ((angleToAlert > 90.0f) ||
+                                    (trState.distanciaAnterior < CLOSE_PASS_THRESHOLD_M && distance > trState.distanciaAnterior + CLOSE_PASS_RECEDING_DELTA_M) ||
+                                    (distance > trState.distanciaAnterior + 10.0f)) {
                                 trafficTrackingState.remove(alert.id);
+                                stopAllAudio();
                                 if (alert.id != null && alert.id.equals(activeOverlayRadarId)) {
                                     hideFloatingOverlay();
                                 }
@@ -1474,6 +1521,13 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                             }
                             if (distance < trState.distanciaAnterior) {
                                 trState.distanciaAnterior = distance;
+                            }
+
+                            if (speedKmh < MIN_MOVING_SPEED_KMH) {
+                                if (alert.id != null && alert.id.equals(activeOverlayRadarId)) {
+                                    hideFloatingOverlay();
+                                }
+                                continue;
                             }
 
                             if (speedKmh < 7 && distance < 70.0f) {
@@ -1530,11 +1584,16 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
             message = String.format(Locale.getDefault(), "%sAtención, %s %s.", prefix, typeLabel, distPhrase);
         }
         Log.i(TAG, "🚨 [PROXIMITY-ALERT] Advertencia dinámica: " + message);
-        postUrgentAlertNotification("🚨 " + typeLabel.toUpperCase(), message);
+        boolean hasOverlayPerm = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this);
+        if (hasOverlayPerm) {
+            cancelUrgentAlertNotification();
+        } else {
+            postUrgentAlertNotification("🚨 " + typeLabel.toUpperCase(), message);
+        }
         wakeScreenForAlert();
         speak(message);
 
-        // Píldora flotante compacta y transparente sobre otras apps (Uber/DiDi/Waze)
+        // Cartel flotante transparente grande sobre otras apps (Uber/DiDi/Waze)
         showFloatingOverlay(alert.id, alert.type != null ? alert.type : "traffic",
                 alert.location != null ? alert.location : "Alerta de Tránsito",
                 alert.originalText != null ? alert.originalText : typeLabel,
@@ -2956,24 +3015,30 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
             NotificationManager manager = getSystemService(NotificationManager.class);
             if (manager == null) return;
 
-            // 1. Canal persistente para el Foreground Service (silencioso, protege de Doze y LMK)
+            // Eliminar canal anterior de importancia media/alta para evitar heads-up sobre el cartel flotante
+            try {
+                manager.deleteNotificationChannel("fleet_gps_tracking_v2");
+            } catch (Exception ignored) {}
+
+            // 1. Canal persistente de baja importancia para el Foreground Service (silencioso, sin banner emergente)
             NotificationChannel channel = new NotificationChannel(
-                CHANNEL_ID, 
-                "Servicio de Rastreo Permanente y Radar", 
-                NotificationManager.IMPORTANCE_DEFAULT
+                CHANNEL_ID,
+                "Servicio de Rastreo Permanente y Radar",
+                NotificationManager.IMPORTANCE_LOW
             );
-            channel.setDescription("Mantiene el GPS activo en segundo plano y recibe alertas de tránsito en vivo.");
-            channel.setSound(null, null); // Silencioso para no pitar en cada fix GPS
+            channel.setDescription("Mantiene el GPS activo en segundo plano sin mostrar banners emergentes sobre el mapa.");
+            channel.setSound(null, null);
             channel.enableVibration(false);
+            channel.setShowBadge(false);
             manager.createNotificationChannel(channel);
 
-            // 2. Canal de Alta Prioridad para Alertas Urgentes (suena y despierta con pantalla apagada)
+            // 2. Canal de Alta Prioridad reservado únicamente para alertas de sistema (GPS desactivado / permisos)
             NotificationChannel alertChannel = new NotificationChannel(
                 ALERT_CHANNEL_ID,
                 "Alertas Urgentes de Tránsito y Radar",
                 NotificationManager.IMPORTANCE_HIGH
             );
-            alertChannel.setDescription("Alertas inmediatas de fotomultas, operativos y controles policiales.");
+            alertChannel.setDescription("Alertas críticas del sistema o cuando no está habilitado el cartel flotante.");
             alertChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
             alertChannel.enableVibration(true);
             alertChannel.setVibrationPattern(new long[]{0, 300, 150, 300});
@@ -2981,6 +3046,15 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
             alertChannel.setBypassDnd(true);
             manager.createNotificationChannel(alertChannel);
         }
+    }
+
+    private void cancelUrgentAlertNotification() {
+        try {
+            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) {
+                manager.cancel(ALERT_NOTIFICATION_ID);
+            }
+        } catch (Exception ignored) {}
     }
 
     public void wakeScreenForAlert() {
@@ -3046,9 +3120,9 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
             .setOngoing(true)
             .setAutoCancel(false)
             .setSilent(true)
+            .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            // IMPORTANCE_DEFAULT / PRIORITY_DEFAULT protege el proceso del LowMemoryKiller de Android y Samsung
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .build();
@@ -3409,6 +3483,9 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                     Log.w(TAG, "⚠️ [OVERLAY] Permiso SYSTEM_ALERT_WINDOW no concedido por el usuario.");
                     return;
                 }
+
+                // Garantizar que no haya ninguna notificación heads-up pequeña tapando el cartel flotante
+                cancelUrgentAlertNotification();
 
                 if (windowManager == null) {
                     windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);

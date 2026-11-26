@@ -10,6 +10,10 @@ const CopilotModule = (() => {
     const HIGHWAY_WARNING_METERS = 500;       // 500m para autopistas / avenidas rápidas (>= 80 km/h)
     const TRAFFIC_WARNING_METERS = 400;       // 400m para operativos dinámicos de tránsito
     const CROSSING_DELTA_METERS = 10;         // Auto-cierre inmediato si distanciaActual > distanciaAnterior + 10
+    const CLOSE_PASS_THRESHOLD_METERS = 40;   // Distancia cercana tras la cual cualquier alejamiento cierra la alerta
+    const CLOSE_PASS_RECEDING_DELTA_METERS = 1.5; // Aumento mínimo tras estar a < 40m para considerar que ya pasó
+    const MIN_MOVING_SPEED_KMH = 5;           // Umbral mínimo de movimiento GPS (evita insistir detenido < 5 km/h)
+    const PASSED_COOLDOWN_MS = 2 * 60 * 1000; // Cooldown estricto de 2 minutos al pasar o alejarse de la cámara
     const PASSING_DISTANCE_METERS = 18;       // Distancia inmediata al punto de cámara
     const EXIT_HYSTERESIS_METERS = 580;       // Margen máximo de limpieza de estado (> 580m)
     const OVERSPEED_COOLDOWN_MS = 10000;      // Intervalo entre avisos hablados de exceso de velocidad
@@ -4958,17 +4962,10 @@ const CopilotModule = (() => {
 
         const radarsSource = (Array.isArray(customRadars) && customRadars.length > 0) ? customRadars : STATIC_RADARS;
 
-        // Limpiar cooldowns post-cruce expirados o fuera de radio
+        // Limpiar cooldowns post-cruce solo cuando hayan transcurrido >= 2 minutos completos
         for (const cId of Object.keys(_passedCooldownMap)) {
             const cd = _passedCooldownMap[cId];
-            const cam = _radarByIdMap[cId] || radarsSource.find(r => r && r.id === cId);
-            if (!cd || !cam) {
-                delete _passedCooldownMap[cId];
-                continue;
-            }
-            const distCd = getDistanceInMeters(currentLat, currentLng, cam.lat, cam.lng);
-            const maxRadius = (cd.entryRadius || WARNING_DISTANCE_METERS) + 40;
-            if (distCd > maxRadius || (now - cd.timestamp > 120000) || distCd < (cd.closedDistance - 25)) {
+            if (!cd || (now - cd.timestamp) >= PASSED_COOLDOWN_MS) {
                 delete _passedCooldownMap[cId];
             }
         }
@@ -5001,9 +4998,21 @@ const CopilotModule = (() => {
                 state.distanciaAnterior = distanciaActual;
             }
 
-            // 📍 REGLA 3: AUTO-CIERRE INMEDIATO AL CRUZAR LA CÁMARA (distanciaActual > distanciaAnterior + 10)
-            if (distanciaActual > state.distanciaAnterior + CROSSING_DELTA_METERS) {
-                console.log(`📍 [COPILOTO] Auto-cierre al cruzar cámara ${camera.name}: ${Math.round(distanciaActual)}m > ${Math.round(state.distanciaAnterior)}m + 10m`);
+            // 📍 REGLA 3: AUTO-CIERRE INMEDIATO AL CRUZAR O ALEJARSE DE LA CÁMARA:
+            // - Ángulo entre rumbo del vehículo y cámara > 90° (la cámara quedó detrás)
+            // - Distancia aumentando tras haber estado a < 40 m
+            // - Aumento neto > 10 m respecto al punto más cercano
+            let angleToCamera = null;
+            if (reliableBearing !== null && !isNaN(reliableBearing) && speedKmh >= MIN_MOVING_SPEED_KMH) {
+                const targetBearing = _calculateBearing(currentLat, currentLng, camera.lat, camera.lng);
+                angleToCamera = _getAngleDifference(reliableBearing, targetBearing);
+            }
+            const cameraBehindByAngle = (angleToCamera !== null && angleToCamera > 90);
+            const recedingAfterClosePass = (state.distanciaAnterior < CLOSE_PASS_THRESHOLD_METERS && distanciaActual > state.distanciaAnterior + CLOSE_PASS_RECEDING_DELTA_METERS);
+            const recedingGeneral = (distanciaActual > state.distanciaAnterior + CROSSING_DELTA_METERS);
+
+            if (cameraBehindByAngle || recedingAfterClosePass || recedingGeneral) {
+                console.log(`📍 [COPILOTO] Auto-cierre al cruzar/alejarse de ${camera.name}: dist=${Math.round(distanciaActual)}m, min=${Math.round(state.distanciaAnterior)}m, ang=${angleToCamera !== null ? Math.round(angleToCamera) : 'n/a'}°`);
 
                 if ((state.maxSpeedRecorded || 0) > speedLimit && state.distanciaAnterior <= 45) {
                     console.warn(`🚨 [COPILOTO] Infracción registrada en ${camera.name}: ${state.maxSpeedRecorded} km/h (máx ${speedLimit})`);
@@ -5038,7 +5047,7 @@ const CopilotModule = (() => {
                 continue;
             }
 
-            // Actualizar distancia mínima alcanzada para comparar alejamiento neto (> +10m)
+            // Actualizar distancia mínima alcanzada para comparar alejamiento neto
             if (distanciaActual < state.distanciaAnterior) {
                 state.distanciaAnterior = distanciaActual;
             }
@@ -5054,6 +5063,21 @@ const CopilotModule = (() => {
         // 🧠 REGLA 2: EVALUACIÓN DINÁMICA DE VELOCIDAD EN CICLOS POST-AVISO
         if (activeTrackedRadarInZone) {
             const { camera, state, distanciaActual, speedLimit } = activeTrackedRadarInZone;
+
+            // Vehículo detenido (< 5 km/h): silenciar audio y ocultar cartel sin seguir insistiendo
+            if (speedKmh < MIN_MOVING_SPEED_KMH) {
+                if (state.isOverspeedActive) {
+                    state.isOverspeedActive = false;
+                }
+                _stopAllAudio();
+                if (_activeHudRadarId === camera.id || !_activeHudRadarId) {
+                    _hideRadarHUD(true);
+                }
+                if (window.NativeServiceBridge && typeof window.NativeServiceBridge.hideOverlayAlert === 'function') {
+                    try { window.NativeServiceBridge.hideOverlayAlert(); } catch (_) {}
+                }
+                return;
+            }
 
             if (speedKmh <= speedLimit) {
                 // a) Silenciar inmediatamente cualquier alarma continua de exceso de velocidad
@@ -5111,6 +5135,11 @@ const CopilotModule = (() => {
         // =========================================================================
         // 2. BUSCAR NUEVA DETECCIÓN DE CÁMARA DENTRO DEL RADIO (300m / 500m)
         // =========================================================================
+        // Si el vehículo está detenido (< 5 km/h), NO disparar nuevas alertas de fotomulta ni mostrar cartel
+        if (speedKmh < MIN_MOVING_SPEED_KMH) {
+            return;
+        }
+
         let bestRadar = null;
         let bestRadarDist = Infinity;
         let bestRadarRadio = WARNING_DISTANCE_METERS;
@@ -5129,7 +5158,7 @@ const CopilotModule = (() => {
                 if (reliableBearing !== null) {
                     const cr = _evaluateCorridor(currentLat, currentLng, reliableBearing, radar.lat, radar.lng, dist, radar);
                     isValidApproach = cr.aligned && cr.alongTrack >= 12 && cr.alongTrack <= radioAlerta;
-                } else if (!isColectora && (speedKmh >= 4 || customRadars !== null)) {
+                } else if (!isColectora && speedKmh >= MIN_MOVING_SPEED_KMH) {
                     isValidApproach = true;
                 }
 
@@ -5212,16 +5241,36 @@ const CopilotModule = (() => {
                     _trafficTrackingState[nearestTraffic.id] = trState;
                 }
 
-                // Auto-cierre al cruzar alerta dinámica (> distanciaAnterior + 10m)
-                if (minTrafficDist > trState.distanciaAnterior + CROSSING_DELTA_METERS) {
+                // Auto-cierre al cruzar/alejarse de alerta dinámica (> 90°, alejamiento tras < 40m o > +10m)
+                let angleToAlert = null;
+                if (reliableBearing !== null && !isNaN(reliableBearing) && speedKmh >= MIN_MOVING_SPEED_KMH) {
+                    const alertBearing = _calculateBearing(currentLat, currentLng, nearestTraffic.lat, nearestTraffic.lng);
+                    angleToAlert = _getAngleDifference(reliableBearing, alertBearing);
+                }
+                const trafficBehindByAngle = (angleToAlert !== null && angleToAlert > 90);
+                const trafficRecedingClose = (trState.distanciaAnterior < CLOSE_PASS_THRESHOLD_METERS && minTrafficDist > trState.distanciaAnterior + CLOSE_PASS_RECEDING_DELTA_METERS);
+                const trafficRecedingGeneral = (minTrafficDist > trState.distanciaAnterior + CROSSING_DELTA_METERS);
+
+                if (trafficBehindByAngle || trafficRecedingClose || trafficRecedingGeneral) {
                     delete _trafficTrackingState[nearestTraffic.id];
+                    _stopAllAudio();
                     if (_activeHudRadarId === nearestTraffic.id) {
                         _hideRadarHUD(true);
+                    }
+                    if (window.NativeServiceBridge && typeof window.NativeServiceBridge.hideOverlayAlert === 'function') {
+                        try { window.NativeServiceBridge.hideOverlayAlert(); } catch (_) {}
                     }
                     return;
                 }
                 if (minTrafficDist < trState.distanciaAnterior) {
                     trState.distanciaAnterior = minTrafficDist;
+                }
+
+                if (speedKmh < MIN_MOVING_SPEED_KMH) {
+                    if (_activeHudRadarId === nearestTraffic.id) {
+                        _hideRadarHUD(true);
+                    }
+                    return;
                 }
 
                 const isStationaryAtAlert = (speedKmh < 7 && minTrafficDist < 70);

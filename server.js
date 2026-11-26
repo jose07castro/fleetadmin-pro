@@ -217,11 +217,11 @@ app.get('/qr', async (req, res) => {
 
         let qrUrl = diag.lastQr || null;
         let versionControl = {
-            min_version_web: '1.2.250',
+            min_version_web: '1.2.251',
             min_version_android: '1.2.245',
             update_message: 'Mejoras críticas de rendimiento, rastreo GPS en tiempo real y estabilidad general.',
             android_update_url: 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app',
-            force_update: true
+            force_update: false
         };
         let restartDriversList = [];
 
@@ -901,22 +901,32 @@ app.get('/qr', async (req, res) => {
         <!-- 2B. ACTUALIZACIÓN OBLIGATORIA (FORCE UPDATE WEB & ANDROID) -->
         <div class="card">
             <div class="card-header">
-                <span class="card-title">🚀 Publicar Actualización Obligatoria (Web & Android)</span>
-                <span class="badge ${vcForceEnabled ? 'badge-wait' : 'badge-paused'}">
-                    ${vcForceEnabled ? '🔒 FORCE UPDATE ACTIVO' : '⚫ PAUSADO'}
+                <span class="card-title">🚀 Control de Actualización Obligatoria (Play Store)</span>
+                <span id="qrVcStatusBadge" class="badge ${vcForceEnabled ? 'badge-wait' : 'badge-paused'}">
+                    ${vcForceEnabled ? '🔒 EXIGIENDO PLAY STORE: ON' : '✅ BLOQUEO DESACTIVADO: OFF'}
                 </span>
             </div>
-            <p style="text-align:left; color:#94a3b8; font-size:13px; margin-bottom:14px; line-height:1.5;">
-                Dispará un aviso visual bloqueante y sonoro en tiempo real para Web y Android. Si un chofer está cargando un viaje, turno o factura, la app espera con barra amarilla hasta que guarde.
+            <p style="text-align:left; color:#94a3b8; font-size:13px; margin-bottom:12px; line-height:1.5;">
+                Los usuarios que entren por navegador Web se actualizan solos sin ver bloqueo de Play Store. Usá el botón rápido de emergencia para activar o apagar al instante el bloqueo obligatorio en Android Nativo.
             </p>
+            <div style="margin-bottom:14px;">
+                <button id="btnTogglePlayForceQr"
+                        type="button"
+                        class="btn ${vcForceEnabled ? 'btn-rose' : 'btn-emerald'}"
+                        style="width:100%; min-height:46px; font-weight:800;"
+                        onclick="togglePlayStoreForceUpdate()">
+                    ${vcForceEnabled ? '🔓 Exigir Actualización Obligatoria de Play Store: ON (Tocar para APAGAR y destrabar)' : '🔒 Exigir Actualización Obligatoria de Play Store: OFF (Tocar para ACTIVAR)'}
+                </button>
+            </div>
             <div class="grid-2" style="margin-bottom:12px;">
                 <div class="form-group">
                     <label class="form-label">Versión mínima Web / PWA:</label>
-                    <input type="text" id="qrVcMinWeb" class="form-control" value="${vcMinWebSafe}" placeholder="1.2.246" />
+                    <input type="text" id="qrVcMinWeb" class="form-control" value="${vcMinWebSafe}" placeholder="1.2.251" />
                 </div>
                 <div class="form-group">
-                    <label class="form-label">Versión mínima Android:</label>
+                    <label class="form-label">Versión mínima Android (min_version_android):</label>
                     <input type="text" id="qrVcMinAndroid" class="form-control" value="${vcMinAndroidSafe}" placeholder="1.2.245" />
+                    <p class="form-hint" style="margin-top:4px;">No sube solo: cambiá este valor únicamente cuando Google Play apruebe la nueva versión.</p>
                 </div>
             </div>
             <div class="form-group" style="margin-bottom:12px;">
@@ -930,10 +940,10 @@ app.get('/qr', async (req, res) => {
             <div class="vc-footer-stack" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px;">
                 <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px; font-weight:600; color:#cbd5e1;">
                     <input type="checkbox" id="qrVcForce" ${vcForceEnabled ? 'checked' : ''} style="width:18px; height:18px; accent-color:#f59e0b;" />
-                    Activar bloqueo obligatorio (force_update)
+                    Exigir Actualización Obligatoria de Play Store (ON / OFF)
                 </label>
                 <button id="btnPublishVcQr" class="btn btn-amber" onclick="publishVersionControlQr()">
-                    🚀 Publicar Actualización Obligatoria
+                    💾 Guardar Versión / Publicar
                 </button>
             </div>
         </div>
@@ -1455,6 +1465,49 @@ app.get('/qr', async (req, res) => {
             }
         }
 
+        async function togglePlayStoreForceUpdate() {
+            const cb = document.getElementById('qrVcForce');
+            const nextState = cb ? !cb.checked : false;
+            const min_version_android = (document.getElementById('qrVcMinAndroid')?.value || '1.2.245').replace(/^v/i, '').trim();
+            const min_version_web = (document.getElementById('qrVcMinWeb')?.value || '').replace(/^v/i, '').trim();
+            const btn = document.getElementById('btnTogglePlayForceQr');
+            if (btn) { btn.disabled = true; btn.textContent = '⏳ Aplicando cambio en tiempo real...'; }
+            try {
+                const res = await fetch('/api/admin/version-control', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        force_update: nextState,
+                        min_version_android,
+                        ...(min_version_web ? { min_version_web } : {}),
+                        updated_by: 'qr_emergency_toggle'
+                    })
+                });
+                const data = await res.json();
+                if (data && data.ok) {
+                    if (cb) cb.checked = nextState;
+                    const badge = document.getElementById('qrVcStatusBadge');
+                    if (badge) {
+                        badge.className = 'badge ' + (nextState ? 'badge-wait' : 'badge-paused');
+                        badge.textContent = nextState ? '🔒 EXIGIENDO PLAY STORE: ON' : '✅ BLOQUEO DESACTIVADO: OFF';
+                    }
+                    if (btn) {
+                        btn.className = 'btn ' + (nextState ? 'btn-rose' : 'btn-emerald');
+                        btn.textContent = nextState
+                            ? '🔓 Exigir Actualización Obligatoria de Play Store: ON (Tocar para APAGAR y destrabar)'
+                            : '🔒 Exigir Actualización Obligatoria de Play Store: OFF (Tocar para ACTIVAR)';
+                    }
+                    showToast(nextState ? '🔒 Exigir Play Store ACTIVADO (v' + min_version_android + ')' : '✅ Bloqueo de Play Store APAGADO — usuarios destrabados');
+                } else {
+                    showToast('Error: ' + ((data && data.error) || 'No se pudo cambiar el estado'), true);
+                }
+            } catch (e) {
+                showToast('Error de conexión al cambiar estado', true);
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        }
+
         async function publishVersionControlQr() {
             const min_version_web = (document.getElementById('qrVcMinWeb')?.value || '').replace(/^v/i, '').trim();
             const min_version_android = (document.getElementById('qrVcMinAndroid')?.value || '').replace(/^v/i, '').trim();
@@ -1467,7 +1520,7 @@ app.get('/qr', async (req, res) => {
                 return;
             }
             const btn = document.getElementById('btnPublishVcQr');
-            if (btn) { btn.disabled = true; btn.textContent = '⏳ Publicando...'; }
+            if (btn) { btn.disabled = true; btn.textContent = '⏳ Guardando...'; }
             try {
                 const res = await fetch('/api/admin/version-control', {
                     method: 'POST',
@@ -1482,15 +1535,15 @@ app.get('/qr', async (req, res) => {
                 });
                 const data = await res.json();
                 if (data.ok) {
-                    showToast('🚀 Control de versión publicado en Firebase en tiempo real');
+                    showToast('🚀 Control de versión guardado en Firebase en tiempo real');
                     setTimeout(() => location.reload(), 700);
                 } else {
                     showToast('Error: ' + (data.error || 'Desconocido'), true);
                 }
             } catch(e) {
-                showToast('Error de conexión al publicar versión', true);
+                showToast('Error de conexión al guardar versión', true);
             } finally {
-                if (btn) { btn.disabled = false; btn.textContent = '🚀 Publicar Actualización Obligatoria'; }
+                if (btn) { btn.disabled = false; btn.textContent = '💾 Guardar Versión / Publicar'; }
             }
         }
 
@@ -1854,7 +1907,8 @@ app.post('/api/bot/restart-driver-apps', async (req, res) => {
             targetDriverName,
             clearCache: true,
             forceUpdateCheck: true,
-            min_version_web: vcVal.min_version_web || '1.2.249',
+            force_update: vcVal.force_update === true,
+            min_version_web: vcVal.min_version_web || '1.2.251',
             min_version_android: vcVal.min_version_android || '1.2.245',
             android_update_url: vcVal.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app',
             update_message: vcVal.update_message || 'Actualización obligatoria enviada por el Administrador.',
@@ -2663,11 +2717,11 @@ app.get('/api/version-check', async (req, res) => {
         const db = WhatsappBot.getDb();
         let minVersionCode = 53;
         let minVersionName = "1.2.245";
-        let minVersionWeb = "1.2.245";
+        let minVersionWeb = "1.2.251";
         let minVersionAndroid = "1.2.245";
         let playStoreUrl = "https://play.google.com/store/apps/details?id=com.fleetadminpro.app";
         let updateMessage = "Actualización obligatoria requerida para continuar trabajando.";
-        let forceUpdate = true;
+        let forceUpdate = false;
 
         if (db) {
             const [legacySnap, vcSnap] = await Promise.all([
@@ -2680,7 +2734,6 @@ app.get('/api/version-check', async (req, res) => {
                 if (legacy.minVersionName) {
                     minVersionName = legacy.minVersionName;
                     minVersionAndroid = legacy.minVersionName;
-                    minVersionWeb = legacy.minVersionName;
                 }
                 if (legacy.playStoreUrl) playStoreUrl = legacy.playStoreUrl;
             }
@@ -2720,11 +2773,11 @@ app.get('/api/version-check', async (req, res) => {
             min_required_version_code: 53,
             min_required_version_name: "1.2.245",
             play_store_url: "https://play.google.com/store/apps/details?id=com.fleetadminpro.app",
-            min_version_web: "1.2.245",
+            min_version_web: "1.2.251",
             min_version_android: "1.2.245",
             android_update_url: "https://play.google.com/store/apps/details?id=com.fleetadminpro.app",
             update_message: "Actualización obligatoria requerida para continuar trabajando.",
-            force_update: true
+            force_update: false
         });
     }
 });
@@ -2739,12 +2792,17 @@ app.post('/api/admin/version-control', async (req, res) => {
             return res.status(503).json({ ok: false, error: 'Base de datos no disponible' });
         }
 
+        const existingSnap = await db.ref('app_config/version_control').once('value').catch(() => null);
+        const existing = (existingSnap && existingSnap.val()) || {};
+
         const body = req.body || {};
-        const minVersionWeb = String(body.min_version_web || '1.2.245').replace(/^v/i, '').trim();
-        const minVersionAndroid = String(body.min_version_android || '1.2.245').replace(/^v/i, '').trim();
-        const androidUpdateUrl = String(body.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app').trim();
-        const updateMessage = String(body.update_message || 'Mejoras críticas de rendimiento y rastreo GPS.').trim();
-        const forceUpdate = body.force_update !== false;
+        const minVersionWeb = String(body.min_version_web || existing.min_version_web || '1.2.251').replace(/^v/i, '').trim();
+        const minVersionAndroid = String(body.min_version_android || existing.min_version_android || '1.2.245').replace(/^v/i, '').trim();
+        const androidUpdateUrl = String(body.android_update_url || existing.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app').trim();
+        const updateMessage = String(body.update_message || existing.update_message || 'Mejoras críticas de rendimiento y rastreo GPS.').trim();
+        const forceUpdate = typeof body.force_update === 'boolean'
+            ? body.force_update
+            : (typeof existing.force_update === 'boolean' ? existing.force_update : false);
 
         const payload = {
             min_version_web: minVersionWeb,
@@ -2752,6 +2810,7 @@ app.post('/api/admin/version-control', async (req, res) => {
             update_message: updateMessage,
             android_update_url: androidUpdateUrl,
             force_update: forceUpdate,
+            force_update_android: forceUpdate,
             updated_at: new Date().toISOString(),
             updated_by: body.updated_by || 'admin_panel'
         };

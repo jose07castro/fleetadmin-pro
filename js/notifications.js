@@ -188,6 +188,15 @@ const Notifications = (() => {
     }
 
     function sendNotification(title, body) {
+        // Evitar encimar notificaciones del navegador si el HUD flotante de radar/tránsito ya está visible en pantalla
+        const titleLower = String(title || '').toLowerCase();
+        const bodyLower = String(body || '').toLowerCase();
+        const isRadarOrTraffic = /fotomulta|foto multa|radar|tr[aá]nsito|control/.test(titleLower + ' ' + bodyLower);
+        const hudVisible = typeof document !== 'undefined' && document.getElementById('radarCopilotHUD')?.classList?.contains('hud-active');
+        if (hudVisible && isRadarOrTraffic && !titleLower.includes('sos')) {
+            return;
+        }
+
         if (Notification.permission === 'granted') {
             navigator.serviceWorker.ready.then(registration => {
                 registration.showNotification(title, {

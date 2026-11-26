@@ -256,7 +256,7 @@ if (window.location.hostname === 'localhost' ||
    ============================================ */
 
 const App = (() => {
-    const LOCAL_APP_VERSION = '1.2.250';
+    const LOCAL_APP_VERSION = '1.2.251';
     window.APP_VERSION = LOCAL_APP_VERSION;
 
     let _lastResumeTime = 0; // Top-level App IIFE
@@ -563,8 +563,9 @@ const App = (() => {
         const isNative = _isNativeAndroidEnv();
         const minAndroid = String(cmd.min_version_android || _latestVersionControlData?.min_version_android || '').replace(/^v/i, '').trim();
 
-        // Caso Android nativo desactualizado respecto a Google Play (min_version_android)
-        if (isNative && minAndroid && _compareSemver(localVer, minAndroid) < 0) {
+        // Caso Android nativo desactualizado respecto a Google Play (solo si el administrador activó force_update)
+        const forceUpdateActive = (cmd.force_update === true) || (_latestVersionControlData?.force_update === true && cmd.force_update !== false);
+        if (forceUpdateActive && isNative && minAndroid && _compareSemver(localVer, minAndroid) < 0) {
             await _writeRemoteAck(ackKeys, {
                 commandId: cmd.commandId || ('cmd_' + cmdTs),
                 commandTimestamp: cmdTs,
@@ -1555,7 +1556,50 @@ const App = (() => {
     }
 
     function _isNativeAndroidEnv() {
-        return typeof window.NativeServiceBridge !== 'undefined';
+        try {
+            if (typeof window !== 'undefined' && window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function') {
+                return Boolean(window.Capacitor.isNativePlatform());
+            }
+        } catch (_) {}
+        return typeof window !== 'undefined' && typeof window.NativeServiceBridge !== 'undefined';
+    }
+
+    async function _autoReloadWebForUpdate(targetMinVer) {
+        if (_isNativeAndroidEnv()) return false;
+        const verKey = String(targetMinVer || LOCAL_APP_VERSION).trim();
+        try {
+            if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('web_auto_reloaded_ver') === verKey) {
+                return false;
+            }
+            if (typeof sessionStorage !== 'undefined') {
+                sessionStorage.setItem('web_auto_reloaded_ver', verKey);
+            }
+        } catch (_) {}
+
+        console.log(`🌐 [WEB-UPDATE] Nueva versión web v${verKey} detectada. Limpiando caché y recargando automáticamente sin bloqueo de Play Store...`);
+        try {
+            if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+                const regs = await navigator.serviceWorker.getRegistrations();
+                await Promise.all(regs.map(async (r) => {
+                    try { await r.update(); } catch (_) {}
+                    try { await r.unregister(); } catch (_) {}
+                }));
+            }
+        } catch (_) {}
+        try {
+            if (typeof window !== 'undefined' && 'caches' in window) {
+                const keys = await caches.keys();
+                await Promise.all(keys.map(k => caches.delete(k)));
+            }
+        } catch (_) {}
+        setTimeout(() => {
+            try {
+                window.location.reload(true);
+            } catch (_) {
+                window.location.reload();
+            }
+        }, 120);
+        return true;
     }
 
     function _getLocalAppVersion() {
@@ -1744,7 +1788,8 @@ const App = (() => {
         _latestVersionControlData = vcData;
         _saveVersionControlCache(vcData);
 
-        if (vcData.force_update === false) {
+        const isNative = _isNativeAndroidEnv();
+        if (vcData.force_update === false || (isNative && vcData.force_update_android === false)) {
             _removePendingUpdateBanner();
             if (!_forcedUpdateIsPreview) {
                 _removeForcedUpdateOverlay();
@@ -1752,7 +1797,6 @@ const App = (() => {
             return false;
         }
 
-        const isNative = _isNativeAndroidEnv();
         const localVer = _getLocalAppVersion();
         const targetMinVer = String(
             (isNative ? (vcData.min_version_android || vcData.minVersionName) : (vcData.min_version_web || vcData.minVersionName)) || ''
@@ -1769,6 +1813,28 @@ const App = (() => {
 
         const needsUpdate = _compareSemver(localVer, targetMinVer) < 0;
         if (!needsUpdate) {
+            _removePendingUpdateBanner();
+            if (!_forcedUpdateIsPreview) {
+                _removeForcedUpdateOverlay();
+            }
+            return false;
+        }
+
+        // WEB / NAVEGADOR MÓVIL: NUNCA bloquear ni mostrar pantalla de Play Store.
+        // Si está cargando un formulario, esperar con barra amarilla; si no, limpiar caché y recargar automáticamente.
+        if (!isNative) {
+            if (!_forcedUpdateIsPreview) _removeForcedUpdateOverlay();
+            if (_isActiveOperationInProgress()) {
+                _showPendingUpdateBanner(targetMinVer);
+                return false;
+            }
+            _removePendingUpdateBanner();
+            _autoReloadWebForUpdate(targetMinVer);
+            return false;
+        }
+
+        // ANDROID NATIVO: solo bloquear si force_update está activado manualmente
+        if (vcData.force_update !== true) {
             _removePendingUpdateBanner();
             if (!_forcedUpdateIsPreview) {
                 _removeForcedUpdateOverlay();
@@ -1827,15 +1893,15 @@ const App = (() => {
 
     async function checkAppVersion() {
         _installForcedUpdateGuards();
+        const isNative = _isNativeAndroidEnv();
         try {
             const cached = _readVersionControlCache();
-            if (cached && cached.force_update !== false) {
-                const isNative = _isNativeAndroidEnv();
+            if (cached && cached.force_update === true) {
                 const localVer = _getLocalAppVersion();
                 const minVer = isNative ? cached.min_version_android : cached.min_version_web;
                 if (minVer && _compareSemver(localVer, minVer) < 0) {
-                    _evaluateVersionControl(cached);
-                    return false;
+                    const blocked = _evaluateVersionControl(cached);
+                    if (isNative && blocked) return false;
                 }
             }
 
@@ -1854,19 +1920,18 @@ const App = (() => {
                 const data = await response.json();
                 const vcData = {
                     min_version_web: data.min_version_web || data.min_required_version_name || LOCAL_APP_VERSION,
-                    min_version_android: data.min_version_android || data.min_required_version_name || LOCAL_APP_VERSION,
+                    min_version_android: data.min_version_android || '1.2.245',
                     update_message: data.update_message || 'Actualización obligatoria requerida para continuar trabajando.',
                     android_update_url: data.android_update_url || data.play_store_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app',
-                    force_update: data.force_update !== false
+                    force_update: data.force_update === true
                 };
 
                 _saveVersionControlCache(vcData);
-                const isNative = _isNativeAndroidEnv();
                 const localVer = _getLocalAppVersion();
                 const minTarget = isNative ? vcData.min_version_android : vcData.min_version_web;
                 if (vcData.force_update && minTarget && _compareSemver(localVer, minTarget) < 0) {
-                    _evaluateVersionControl(vcData);
-                    return false;
+                    const blocked = _evaluateVersionControl(vcData);
+                    if (isNative && blocked) return false;
                 }
             }
         } catch (e) {
@@ -1876,6 +1941,11 @@ const App = (() => {
     }
 
     function showForcedUpdateScreen(currentVersion, minVersion, playStoreUrl, updateMessage, vcData, isPreview = false) {
+        // Garantía estricta: en Web / navegador móvil nunca mostrar cartel bloqueante de Play Store
+        if (!isPreview && !_isNativeAndroidEnv()) {
+            _autoReloadWebForUpdate(minVersion);
+            return;
+        }
         _hideSplash();
         _installForcedUpdateGuards();
         _removePendingUpdateBanner();

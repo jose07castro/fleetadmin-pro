@@ -1767,6 +1767,10 @@ const RadarModule = (() => {
         const radars = activeRadars || [];
         if (!radars.length) return;
 
+        const headingDeg = (typeof coords.heading === 'number' && !isNaN(coords.heading) && coords.heading >= 0)
+            ? coords.heading
+            : null;
+
         radars.forEach(camera => {
             if (!camera || !camera.id) return;
             const distanciaActual = calculateDistanceFromCurrentLocation(
@@ -1780,7 +1784,7 @@ const RadarModule = (() => {
 
             const cd = _fallbackPassedCooldown[camera.id];
             if (cd) {
-                if (distanciaActual > detectionRadius + 40 || (now - cd.timestamp > 120000) || distanciaActual < cd.closedDistance - 25) {
+                if ((now - cd.timestamp) >= 120000) {
                     delete _fallbackPassedCooldown[camera.id];
                 } else {
                     return;
@@ -1793,8 +1797,21 @@ const RadarModule = (() => {
                     state.distanciaAnterior = distanciaActual;
                 }
 
-                // Auto-cierre inmediato al cruzar la cámara
-                if (distanciaActual > state.distanciaAnterior + 10) {
+                let cameraBehind = false;
+                if (headingDeg !== null && speedKmh >= 5) {
+                    const toRad = Math.PI / 180;
+                    const p1 = coords.latitude * toRad, p2 = camera.lat * toRad;
+                    const dl = (camera.lng - coords.longitude) * toRad;
+                    const y = Math.sin(dl) * Math.cos(p2);
+                    const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+                    const targetBearing = ((Math.atan2(y, x) * 180 / Math.PI) + 360) % 360;
+                    let ang = Math.abs(headingDeg - targetBearing) % 360;
+                    if (ang > 180) ang = 360 - ang;
+                    cameraBehind = ang > 90;
+                }
+
+                // Auto-cierre inmediato al cruzar o alejarse de la cámara
+                if (cameraBehind || (state.distanciaAnterior < 40 && distanciaActual > state.distanciaAnterior + 1.5) || (distanciaActual > state.distanciaAnterior + 10)) {
                     _fallbackPassedCooldown[camera.id] = { closedDistance: distanciaActual, timestamp: now };
                     delete radarTrackingState[camera.id];
                     if (window.speechSynthesis) {
@@ -1805,6 +1822,15 @@ const RadarModule = (() => {
 
                 if (distanciaActual < state.distanciaAnterior) {
                     state.distanciaAnterior = distanciaActual;
+                }
+
+                // Detenido (< 5 km/h): silenciar y no repetir alertas
+                if (speedKmh < 5) {
+                    if (state.isOverspeedActive) state.isOverspeedActive = false;
+                    if (window.speechSynthesis) {
+                        try { window.speechSynthesis.cancel(); } catch (_) {}
+                    }
+                    return;
                 }
 
                 if (speedKmh <= speedLimit) {
@@ -1829,6 +1855,8 @@ const RadarModule = (() => {
                 }
                 return;
             }
+
+            if (speedKmh < 5) return;
 
             if (distanciaActual <= detectionRadius) {
                 radarTrackingState[camera.id] = {

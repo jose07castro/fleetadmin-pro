@@ -122,12 +122,12 @@ window.DashboardModule = (() => {
             const annActive = !!annData?.bannerActive;
             const annOwnerText = annOwnerData?.bannerText || '';
             const annOwnerActive = !!annOwnerData?.bannerActive;
-            const currentAppVer = window.APP_VERSION || '1.2.245';
+            const currentAppVer = window.APP_VERSION || '1.2.251';
             const vcMinWeb = vcData?.min_version_web || currentAppVer;
-            const vcMinAndroid = vcData?.min_version_android || currentAppVer;
+            const vcMinAndroid = vcData?.min_version_android || '1.2.245';
             const vcUpdateMsg = vcData?.update_message || 'Mejoras críticas de rendimiento, rastreo GPS en tiempo real y estabilidad general.';
             const vcAndroidUrl = vcData?.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app';
-            const vcForceActive = vcData ? (vcData.force_update !== false) : true;
+            const vcForceActive = vcData ? (vcData.force_update === true && vcData.force_update_android !== false) : false;
 
             // Wiring de toggles después del mount
             setTimeout(() => _wireAnnouncementToggles(), 100);
@@ -284,20 +284,29 @@ window.DashboardModule = (() => {
                             <p style="font-size:0.82rem; color:var(--text-secondary); margin-bottom:var(--space-4); line-height:1.45;">
                                 Dispará en tiempo real un bloqueo visual y alerta sonora en Web y Android para toda la flota. Si un chofer está cargando un viaje, turno o factura, se mostrará una barra amarilla hasta que guarde.
                             </p>
+                            <div style="margin-bottom:var(--space-3); padding:10px 12px; border-radius:var(--radius-md); background:${vcForceActive ? 'rgba(239,68,68,0.12)' : 'rgba(16,185,129,0.1)'}; border:1px solid ${vcForceActive ? 'rgba(239,68,68,0.4)' : 'rgba(16,185,129,0.35)'}; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+                                <span style="font-weight:700; font-size:0.85rem;">🚨 Exigir Actualización Obligatoria de Play Store (Emergencia)</span>
+                                <label class="toggle-label" for="vcEmergencyToggle" style="margin:0;">
+                                    <input type="checkbox" id="vcEmergencyToggle" class="toggle-input" ${vcForceActive ? 'checked' : ''} onchange="DashboardModule.togglePlayStoreForceUpdate(this.checked)">
+                                    <div class="toggle-switch"><div class="toggle-knob"></div></div>
+                                    <span id="vcEmergencyStatusLbl" class="toggle-status" style="font-weight:800;">${vcForceActive ? '🔒 ON (Bloqueando)' : '✅ OFF (Destrabado)'}</span>
+                                </label>
+                            </div>
                             <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:var(--space-3); margin-bottom:var(--space-3);">
                                 <div class="form-group" style="margin-bottom:0;">
                                     <label class="form-label">Versión mínima Web / PWA</label>
                                     <div style="display:flex; gap:6px;">
-                                        <input type="text" class="form-input" id="vcMinWeb" value="${vcMinWeb.replace(/"/g, '&quot;')}" placeholder="Ej: 1.2.246" style="font-weight:700;">
+                                        <input type="text" class="form-input" id="vcMinWeb" value="${vcMinWeb.replace(/"/g, '&quot;')}" placeholder="Ej: 1.2.251" style="font-weight:700;">
                                         <button type="button" class="btn btn-sm" style="background:var(--bg-tertiary); border:1px solid var(--border-color);" onclick="DashboardModule.bumpVersionInput('vcMinWeb')" title="Subir versión +1">+1</button>
                                     </div>
                                 </div>
                                 <div class="form-group" style="margin-bottom:0;">
-                                    <label class="form-label">Versión mínima Android</label>
+                                    <label class="form-label">Versión mínima Android (min_version_android)</label>
                                     <div style="display:flex; gap:6px;">
-                                        <input type="text" class="form-input" id="vcMinAndroid" value="${vcMinAndroid.replace(/"/g, '&quot;')}" placeholder="Ej: 1.2.246" style="font-weight:700;">
+                                        <input type="text" class="form-input" id="vcMinAndroid" value="${vcMinAndroid.replace(/"/g, '&quot;')}" placeholder="Ej: 1.2.245" style="font-weight:700;">
                                         <button type="button" class="btn btn-sm" style="background:var(--bg-tertiary); border:1px solid var(--border-color);" onclick="DashboardModule.bumpVersionInput('vcMinAndroid')" title="Subir versión +1">+1</button>
                                     </div>
+                                    <small style="color:var(--text-tertiary); font-size:0.72rem;">Solo subir tras aprobación en Google Play.</small>
                                 </div>
                             </div>
                             <div class="form-group" style="margin-bottom:var(--space-3);">
@@ -310,13 +319,13 @@ window.DashboardModule = (() => {
                             </div>
                             <div style="display:flex; align-items:center; justify-content:space-between; gap:var(--space-3); flex-wrap:wrap; margin-top:var(--space-2);">
                                 <label class="toggle-label" for="vcForceUpdate">
-                                    <input type="checkbox" id="vcForceUpdate" class="toggle-input" ${vcForceActive ? 'checked' : ''} onchange="const lbl=document.getElementById('vcForceStatusLabel'); if(lbl) lbl.textContent=this.checked?'🔒 Bloqueo Activo':'⚫ Bloqueo Pausado';">
+                                    <input type="checkbox" id="vcForceUpdate" class="toggle-input" ${vcForceActive ? 'checked' : ''} onchange="const lbl=document.getElementById('vcForceStatusLabel'); if(lbl) lbl.textContent=this.checked?'🔒 Bloqueo Activo':'⚫ Bloqueo Pausado'; const em=document.getElementById('vcEmergencyToggle'); if(em) em.checked=this.checked;">
                                     <div class="toggle-switch"><div class="toggle-knob"></div></div>
                                     <span id="vcForceStatusLabel" class="toggle-status">${vcForceActive ? '🔒 Bloqueo Activo' : '⚫ Bloqueo Pausado'}</span>
                                 </label>
                                 <div style="display:flex; gap:8px; flex-wrap:wrap;">
                                     <button type="button" class="btn btn-sm" style="background:var(--bg-tertiary); color:var(--text-primary); border:1px solid var(--border-color);" onclick="DashboardModule.previewForceUpdate()">👁️ Vista Previa</button>
-                                    <button type="button" id="btnPublishVersionControl" class="btn btn-sm" style="background:linear-gradient(135deg,#facc15,#eab308); color:#0f172a; font-weight:800;" onclick="DashboardModule.publishVersionControl()">🚀 Disparar Actualización</button>
+                                    <button type="button" id="btnPublishVersionControl" class="btn btn-sm" style="background:linear-gradient(135deg,#facc15,#eab308); color:#0f172a; font-weight:800;" onclick="DashboardModule.publishVersionControl()">💾 Guardar / Disparar</button>
                                 </div>
                             </div>
                             <div style="margin-top:var(--space-4); padding-top:var(--space-4); border-top:1px dashed var(--border-color);">
@@ -1278,6 +1287,44 @@ window.DashboardModule = (() => {
         }
     }
 
+    async function togglePlayStoreForceUpdate(forceEnabled) {
+        if (!Auth.isOwner()) {
+            Components.showToast('Solo el Administrador puede modificar este bloqueo.', 'danger');
+            return;
+        }
+        const enabled = !!forceEnabled;
+        const minAndroid = (document.getElementById('vcMinAndroid')?.value || '1.2.245').replace(/^v/i, '').trim() || '1.2.245';
+        const minWeb = (document.getElementById('vcMinWeb')?.value || (window.APP_VERSION || '1.2.251')).replace(/^v/i, '').trim();
+        try {
+            if (typeof firebaseDB !== 'undefined') {
+                await firebaseDB.ref('app_config/version_control').update({
+                    force_update: enabled,
+                    force_update_android: enabled,
+                    min_version_android: minAndroid,
+                    min_version_web: minWeb,
+                    updated_at: new Date().toISOString(),
+                    updated_by: Auth.getUserName() || 'OwnerAdmin'
+                });
+                const patchNum = parseInt(minAndroid.split('.')[2] || '0', 10);
+                const inferredCode = (enabled && patchNum >= 240) ? (patchNum - 76) : 53;
+                await firebaseDB.ref('global_settings/min_version').update({
+                    minVersionCode: inferredCode,
+                    minVersionName: minAndroid,
+                    updatedAt: new Date().toISOString()
+                }).catch(() => {});
+            }
+            const lbl = document.getElementById('vcEmergencyStatusLbl');
+            if (lbl) lbl.textContent = enabled ? '🔒 ON (Bloqueando)' : '✅ OFF (Destrabado)';
+            const fc = document.getElementById('vcForceUpdate');
+            if (fc) fc.checked = enabled;
+            const flbl = document.getElementById('vcForceStatusLabel');
+            if (flbl) flbl.textContent = enabled ? '🔒 Bloqueo Activo' : '⚫ Bloqueo Pausado';
+            Components.showToast(enabled ? `🔒 Play Store Obligatorio ACTIVADO (mín v${minAndroid})` : '✅ Bloqueo de Play Store APAGADO — usuarios destrabados', enabled ? 'warning' : 'success');
+        } catch (e) {
+            Components.showToast('❌ Error actualizando bloqueo: ' + e.message, 'danger');
+        }
+    }
+
     async function publishVersionControl() {
         if (!Auth.isOwner()) {
             Components.showToast('Solo el Administrador puede publicar actualizaciones.', 'danger');
@@ -1288,11 +1335,11 @@ window.DashboardModule = (() => {
         const androidUrl = (document.getElementById('vcAndroidUrl')?.value || '').trim() || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app';
         const updateMsg = (document.getElementById('vcUpdateMessage')?.value || '').trim();
         const forceEl = document.getElementById('vcForceUpdate');
-        const forceUpdate = forceEl ? !!forceEl.checked : true;
+        const forceUpdate = forceEl ? !!forceEl.checked : false;
 
         const semverRegex = /^\d+\.\d+\.\d+$/;
         if (!semverRegex.test(minWeb) || !semverRegex.test(minAndroid)) {
-            Components.showToast('⚠️ Usá formato de versión válido X.Y.Z (ej: 1.2.246)', 'warning');
+            Components.showToast('⚠️ Usá formato de versión válido X.Y.Z (ej: 1.2.245)', 'warning');
             return;
         }
         if (forceUpdate && !updateMsg) {
@@ -1301,7 +1348,7 @@ window.DashboardModule = (() => {
         }
 
         const btn = document.getElementById('btnPublishVersionControl');
-        if (btn) { btn.disabled = true; btn.textContent = '⏳ Publicando...'; }
+        if (btn) { btn.disabled = true; btn.textContent = '⏳ Guardando...'; }
 
         try {
             if (typeof firebaseDB === 'undefined') {
@@ -1313,6 +1360,7 @@ window.DashboardModule = (() => {
                 update_message: updateMsg,
                 android_update_url: androidUrl,
                 force_update: forceUpdate,
+                force_update_android: forceUpdate,
                 updated_at: new Date().toISOString(),
                 updated_by: Auth.getUserName() || 'OwnerAdmin'
             };
@@ -1331,13 +1379,13 @@ window.DashboardModule = (() => {
             Components.showToast(
                 forceUpdate
                     ? `🚀 Actualización Obligatoria v${minWeb} / v${minAndroid} disparada a toda la flota`
-                    : '💾 Configuración de versión guardada (Force Update pausado)',
+                    : '💾 Configuración guardada (Play Store Obligatorio apagado)',
                 forceUpdate ? 'success' : 'info'
             );
         } catch (e) {
             Components.showToast('❌ Error publicando actualización: ' + e.message, 'danger');
         } finally {
-            if (btn) { btn.disabled = false; btn.textContent = '🚀 Disparar Actualización'; }
+            if (btn) { btn.disabled = false; btn.textContent = '💾 Guardar / Disparar'; }
         }
     }
 
@@ -1620,5 +1668,5 @@ window.DashboardModule = (() => {
         reader.readAsDataURL(file);
     }
 
-    return { render, showUsers, addUser, saveNewUser, editUser, saveEditUser, changeUserPhoto, saveUserPhoto, deleteUser, confirmDeleteUser, saveAnnouncement, saveAnnouncementOwner, bumpVersionInput, previewForceUpdate, publishVersionControl, restartSpecificDriverApp, showGlobalUsers, filterGlobalUsers, renderGlobalUsersList, handleLicensePhoto };
+    return { render, showUsers, addUser, saveNewUser, editUser, saveEditUser, changeUserPhoto, saveUserPhoto, deleteUser, confirmDeleteUser, saveAnnouncement, saveAnnouncementOwner, bumpVersionInput, previewForceUpdate, publishVersionControl, togglePlayStoreForceUpdate, restartSpecificDriverApp, showGlobalUsers, filterGlobalUsers, renderGlobalUsersList, handleLicensePhoto };
 })();
