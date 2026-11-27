@@ -148,21 +148,22 @@ REGLAS DE EVALUACIÓN:
    - "traffic": congestión pesada, cortes, calles anegadas.
    - "warning": precaución general.
 3. ubicacion (string o null):
-   - Normalizar SIEMPRE la jerga rosarina a su nombre formal:
+   - Normalizar SIEMPRE la jerga rosarina a su nombre oficial del mapa:
+     * "Godoy" / "Av. Godoy" o "Perón" -> "Av. Presidente Perón"
      * "27" o "27 de febrero" -> "Av. 27 de Febrero"
+     * "Ovidio" / "Ovidio Lagos" / "Lagos" -> "Av. Ovidio Lagos"
      * "Pelle" o "Pellegrini" -> "Av. Pellegrini"
-     * "Circunvalacion" -> "Av. Circunvalación"
+     * "Circunvalación" / "Circunvalacion" -> "Av. de Circunvalación 25 de Mayo"
+     * "Alberdi" -> "Av. Alberdi"
      * "Rondeau" -> "Bv. Rondeau"
-     * "Ovidio Lagos" o "lagos" -> "Av. Ovidio Lagos"
-     * "San Martin" -> "Av. San Martín"
      * "Oroño" -> "Bv. Oroño"
-     * "Peron" -> "Av. Presidente Perón"
+     * "Seguí" / "Segui" -> "Bv. Seguí"
+     * "Uriburu" -> "Av. Uriburu"
+     * "San Martín" / "San Martin" -> "Av. San Martín"
      * "Newbery" -> "Av. Jorge Newbery"
      * "Avellaneda" -> "Bv. Avellaneda"
-     * "Segui" -> "Av. Seguí"
-     * "Uriburu" -> "Av. Uriburu"
-     * "Arijon" / "Arizona" -> "Av. Arijón"
-   - Si dice "entre calle A y calle B" (ej: "Alem entre 27 de Febrero y Gálvez"), normalizar a ese formato exacto: "Alem entre Av. 27 de Febrero y Gálvez".
+     * "Arijón" / "Arizona" -> "Av. Arijón"
+   - Si dice "entre calle B y calle C" (ej: "Av. Francia entre Godoy y Pellegrini"), normalizar los tres nombres preservando el formato exacto: "Av. Francia entre Av. Presidente Perón y Av. Pellegrini".
    - Si no se menciona ninguna calle o cruce, pon null. No inventes direcciones.
 4. vigenciaMinutos (number):
    - Estimación de tiempo de validez del evento:
@@ -250,9 +251,9 @@ REGLAS DE EXTRACCIÓN (CONSERVAR CONTEXTO COMPLETO SIN MUTILAR):
    - Si hay grúa o carretón ("con grúa levantando autos")
    - Mano de circulación o sentido ("mano hacia el centro", "mano al sur", "carril rápido")
    - Documentación o alcoholemia ("piden seguro y tarjeta verde", "alcoholemia")
-3. ubicacion (string o null): Normalizar jerga rosarina a su nombre formal:
-   - "27" -> "Av. 27 de Febrero", "Pelle" -> "Av. Pellegrini", "Circunvalacion" -> "Av. Circunvalación", "Rondeau" -> "Bv. Rondeau", "Ovidio Lagos" -> "Av. Ovidio Lagos", "San Martin" -> "Av. San Martín", "Oroño" -> "Bv. Oroño", "Peron" -> "Av. Presidente Perón".
-   - Si dice "entre calle A y calle B" (ej: "Alem entre 27 de Febrero y Gálvez"), normalizar a ese formato exacto: "Alem entre Av. 27 de Febrero y Gálvez".
+3. ubicacion (string o null): Normalizar jerga rosarina a su nombre oficial del mapa:
+   - "Godoy" / "Av. Godoy" / "Perón" -> "Av. Presidente Perón", "27" / "27 de febrero" -> "Av. 27 de Febrero", "Ovidio" / "Ovidio Lagos" -> "Av. Ovidio Lagos", "Pelle" / "Pellegrini" -> "Av. Pellegrini", "Circunvalación" -> "Av. de Circunvalación 25 de Mayo", "Alberdi" -> "Av. Alberdi", "Rondeau" -> "Bv. Rondeau", "Oroño" -> "Bv. Oroño", "Seguí" -> "Bv. Seguí", "Uriburu" -> "Av. Uriburu", "San Martín" -> "Av. San Martín".
+   - Si dice "entre calle B y calle C" (ej: "Av. Francia entre Godoy y Pellegrini"), normalizar a ese formato exacto: "Av. Francia entre Av. Presidente Perón y Av. Pellegrini".
 4. esAlerta (boolean): true si reporta control, operativo, accidente, radar o control levantado/limpio. false si es charla común o consulta ("¿hay algo en...?").
 5. tipo (string): municipal, police, checkpoint, radar, accident, traffic, warning.
 6. vigenciaMinutos (number): minutos de vigencia estimados (30 para levantado, 60 a 90 para control activo, 45 para accidente).
@@ -392,11 +393,16 @@ async function dispatchAlert(classification, options = {}, db) {
         return { dispatched: false, alertId: null, alertData: null, reason: 'database_unavailable' };
     }
 
-    const city = options.city || 'Rosario';
     const rawLoc = classification.ubicacion || options.originalText || '';
+    const city = (rosarioGeoAtlas && typeof rosarioGeoAtlas.detectCityFromText === 'function')
+        ? rosarioGeoAtlas.detectCityFromText(`${rawLoc} ${options.groupName || ''}`, options.city || 'Rosario')
+        : (options.city || 'Rosario');
     const cleanUbicacion = (rosarioGeoAtlas && typeof rosarioGeoAtlas.cleanAddressForGeocoding === 'function')
         ? rosarioGeoAtlas.cleanAddressForGeocoding(rawLoc, city)
         : rawLoc;
+    const normalizedUbicacion = (rosarioGeoAtlas && typeof rosarioGeoAtlas.normalizeRosarioStreets === 'function')
+        ? rosarioGeoAtlas.normalizeRosarioStreets(cleanUbicacion)
+        : cleanUbicacion;
 
     const now = Date.now();
     // Limpieza de entradas antiguas del cache (> 10 minutos)
@@ -469,7 +475,7 @@ async function dispatchAlert(classification, options = {}, db) {
     const alertData = {
         id: alertId,
         type: classification.tipo || 'checkpoint',
-        location: cleanUbicacion || (geo && geo.formattedAddress) || 'Ubicación identificada',
+        location: (geo && geo.formattedAddress) || normalizedUbicacion || cleanUbicacion || 'Ubicación identificada',
         lat: finalLat,
         lng: finalLng,
         timestamp: Date.now(),
@@ -481,6 +487,7 @@ async function dispatchAlert(classification, options = {}, db) {
         status: 'active',
         source: options.source || 'gemini_agent',
         approximate: isApprox,
+        geocodeProvider: (geo && geo.provider) || 'fallback',
         isLifting: Boolean(classification.esLevantado),
         vigenciaMinutos: classification.vigenciaMinutos || 60,
         confianza: classification.confianza || 0.85

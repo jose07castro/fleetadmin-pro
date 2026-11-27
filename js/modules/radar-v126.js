@@ -1120,6 +1120,8 @@ const RadarModule = (() => {
     // ============ TRAFFIC ALERTS LISTENER ============
 
     let _globalAlertRef = null;
+    let _globalAlertsCache = {};
+    let _fleetAlertsCache = {};
     let _activeAlertsMap = {}; // id -> data
 
     function _syncAndRenderAlerts() {
@@ -1149,16 +1151,15 @@ const RadarModule = (() => {
 
     function _startAlertListener() {
         if (typeof firebaseDB === 'undefined') return;
+        _stopAlertListener();
 
         console.log('[RADAR] Escuchando nodo global_traffic_alerts...');
         // 1. Escuchar nodo GLOBAL incondicionalmente
         _globalAlertRef = firebaseDB.ref('global_traffic_alerts');
         _globalAlertRef.on('value', (snap) => {
-            const val = snap.val() || {};
-            console.log(`[RADAR] Alertas globales recibidas: ${Object.keys(val).length}`);
-            for (const id in val) {
-                _activeAlertsMap[id] = val[id];
-            }
+            _globalAlertsCache = snap.val() || {};
+            _activeAlertsMap = Object.assign({}, _globalAlertsCache, _fleetAlertsCache);
+            console.log(`[RADAR] Alertas globales recibidas: ${Object.keys(_globalAlertsCache).length}`);
             _syncAndRenderAlerts();
         }, (error) => {
             console.error('[RADAR] Error escuchando global_traffic_alerts:', error);
@@ -1169,10 +1170,8 @@ const RadarModule = (() => {
         if (fleetId) {
             _alertRef = firebaseDB.ref(`fleets/${fleetId}/traffic_alerts`);
             _alertRef.on('value', (snap) => {
-                const val = snap.val() || {};
-                for (const id in val) {
-                    _activeAlertsMap[id] = val[id];
-                }
+                _fleetAlertsCache = snap.val() || {};
+                _activeAlertsMap = Object.assign({}, _globalAlertsCache, _fleetAlertsCache);
                 _syncAndRenderAlerts();
             });
         }
@@ -1187,6 +1186,8 @@ const RadarModule = (() => {
             _alertRef.off('value');
             _alertRef = null;
         }
+        _globalAlertsCache = {};
+        _fleetAlertsCache = {};
         _activeAlertsMap = {};
     }
 

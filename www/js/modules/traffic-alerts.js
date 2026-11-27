@@ -13,15 +13,60 @@
     ];
 
     const NOMINATIM_BASE = 'https://nominatim.openstreetmap.org/search';
-    const DEFAULT_BOUNDS = ''; // Se define dinámicamente o se deja abierto para internacionalización
+    const DEFAULT_BOUNDS = 'viewbox=-60.85,-32.70,-60.55,-33.18&bounded=1';
     
-    let _geocodeCache = {}; // { query: { lat, lng, timestamp } }
+    let _geocodeCache = {}; // { query: { coords, timestamp } }
     let _isProcessing = false;
     let _initialized = false;
     let _activeFleetId = null;
     let _activeVoiceRef = null;
     let _activeVoiceCallback = null;
     let _newAlertCallbacks = []; // Callbacks para alertas recibidas en tiempo real
+
+    /**
+     * Normalizador de alias locales de Rosario y Gran Rosario (paridad 1:1 con el servidor).
+     */
+    function normalizeRosarioStreets(text) {
+        if (!text || typeof text !== 'string') return text || '';
+        let s = text.trim();
+
+        s = s.replace(/\b(?:(?:av\.?|avenida|bv\.?|bvar\.?|boulevard)\s+)?godoy\b(?!\s+cruz\b)/gi, 'Av. Presidente Perón');
+        s = s.replace(/(?:(eva|evita|mar[ií]a\s+eva)\s+)?\b(?:(?:av\.?|avenida)\s+)?(?:(?:presidente|pte\.?)\s+)?per[oó]n\b/gi, (m, evaPrefix) => {
+            return evaPrefix ? 'Av. Eva Perón' : 'Av. Presidente Perón';
+        });
+        s = s.replace(/\b(?:(?:av\.?|avenida|bv\.?|bvar\.?|boulevard)\s+)?27\s+de\s+febrero\b/gi, 'Av. 27 de Febrero');
+        s = s.replace(/(^|(?:\b(?:y|e|entre|e\/|sobre|por|en|esq\.?|esquina|av\.?|avenida)\s+)|(?:,\s*))(?:(?:av\.?|avenida)\s+)?27\b(?!\s*(?:de\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)|\d))/gi, '$1Av. 27 de Febrero');
+        s = s.replace(/\b(?:(?:av\.?|avenida)\s+)?(?:ovidio(?:\s+lagos)?|lagos)\b(?!\s+(?:del\s+sur|moreno))/gi, 'Av. Ovidio Lagos');
+        s = s.replace(/\b(?:(?:av\.?|avenida)\s+)?pelle(?:grini)?\b/gi, 'Av. Pellegrini');
+        s = s.replace(/\b(?:(?:av\.?|avenida)\s+)?(?:de\s+)?circunvalaci[oó]n(?:\s+25\s+de\s+mayo)?\b/gi, 'Av. de Circunvalación 25 de Mayo');
+        s = s.replace(/(?:(plaza|barrio|pueblo)\s+)?\b(?:(?:av\.?|avenida|bv\.?|bvar\.?)\s+)?alberdi\b/gi, (m, ctx) => ctx ? m : 'Av. Alberdi');
+        s = s.replace(/\b(?:(?:bv\.?|bvar\.?|boulevard|av\.?|avenida)\s+)?rondeau\b/gi, 'Bv. Rondeau');
+        s = s.replace(/\b(?:(?:bv\.?|bvar\.?|boulevard|av\.?|avenida)\s+)?oro[ñn]o\b/gi, 'Bv. Oroño');
+        s = s.replace(/\b(?:(?:bv\.?|bvar\.?|boulevard|av\.?|avenida)\s+)?segu[ií](?![a-zA-ZáéíóúñÁÉÍÓÚÑüÜ0-9_])/gi, 'Bv. Seguí');
+        s = s.replace(/\b(?:(?:av\.?|avenida)\s+)?uriburu\b/gi, 'Av. Uriburu');
+        s = s.replace(/(?:(puerto\s+(?:general\s+|gral\.?\s+)?|plaza\s+))?\b(?:(?:av\.?|avenida)\s+)?san\s+mart[ií]n\b/gi, (m, prefix) => prefix ? m : 'Av. San Martín');
+        s = s.replace(/\b(?:(?:av\.?|avenida)\s+)?(?:jorge\s+)?newbery\b/gi, 'Av. Jorge Newbery');
+        s = s.replace(/\b(?:(?:bv\.?|bvar\.?|boulevard|av\.?|avenida)\s+)?avellaneda\b/gi, 'Bv. Avellaneda');
+        s = s.replace(/\barizona\b/gi, 'Av. Arijón');
+        s = s.replace(/\b(?:(?:av\.?|avenida)\s+)?arij[oó]n\b/gi, 'Av. Arijón');
+        s = s.replace(/\b(?:(?:av\.?|avenida)\s+)?francia\b/gi, 'Av. Francia');
+        s = s.replace(/\b(?:(?:av\.?|avenida)\s+)?belgrano\b/gi, 'Av. Belgrano');
+        s = s.replace(/\b(?:Av\.\s+){2,}/gi, 'Av. ');
+        s = s.replace(/\b(?:Bv\.\s+){2,}/gi, 'Bv. ');
+        return s.replace(/\s+/g, ' ').trim();
+    }
+
+    function _resolveGeocodeApiBase() {
+        try {
+            if (typeof window !== 'undefined' && window.location && /^https?:$/i.test(window.location.protocol)) {
+                const host = window.location.hostname || '';
+                if (host && host !== 'localhost' && host !== '127.0.0.1' && !window.Capacitor) {
+                    return window.location.origin;
+                }
+            }
+        } catch (_) {}
+        return 'https://fleetadmin-web-nueva.onrender.com';
+    }
 
     /**
      * Procesa un mensaje de comunidad para detectar alertas.
@@ -38,62 +83,116 @@
 
         console.log('🚨 TrafficAlerts: Posible alerta detectada:', post.content);
 
-        // 2. Extraer intersección (regex para Rosario: "Calle y Calle")
+        // 2. Extraer intersección o tramo "entre B y C"
         const intersection = _extractIntersection(post.content);
         if (!intersection) {
             console.log('🚨 TrafficAlerts: No se pudo extraer una ubicación clara.');
             return;
         }
 
-        // 3. Geocodificar (con cache y rate limiting)
+        // 3. Geocodificar mediante motor unificado (con cache y respaldo)
         const coords = await geocodeIntersection(intersection);
         if (coords) {
+            const resolvedLocation = coords.formattedAddress || normalizeRosarioStreets(intersection);
             console.log('🚨 TrafficAlerts: Alerta geocodificada en:', coords);
-            await _publishAlert(post, intersection, coords);
+            await _publishAlert(post, resolvedLocation, coords);
         }
     }
 
     /**
-     * Extrae nombres de calles de un texto (formato "Calle y Calle" o "Calle esq Calle")
+     * Extrae nombres de calles preservando tramos "Calle A entre Calle B y Calle C"
+     * o intersecciones simples "Calle A y Calle B".
      */
     function _extractIntersection(text) {
-        // Regex mejorada para capturar intersecciones rosarinas comunes
-        // Captura: "Pellegrini y Belgrano", "Av Peron esq San Martin", "Cafferata e/ Cordoba"
-        const regex = /([A-Záéíóúñ0-9.\s]{3,})\s+(y|e|esq|esquina|entre|e\/)\s+([A-Záéíóúñ0-9.\s]{3,})/i;
+        const entreRegex = /([A-Záéíóúñ0-9.\s]{3,}?)\s+(?:entre|e\/)\s+([A-Záéíóúñ0-9.\s]{2,}?)\s+(?:y|e)\s+([A-Záéíóúñ0-9.\s]{2,})/i;
+        const entreMatch = text.match(entreRegex);
+        if (entreMatch) {
+            const cA = entreMatch[1].trim();
+            const cB = entreMatch[2].trim();
+            const cC = entreMatch[3].trim();
+            return `${cA} entre ${cB} y ${cC}`;
+        }
+
+        const regex = /([A-Záéíóúñ0-9.\s]{3,}?)\s+(y|e|esq\.?|esquina)\s+([A-Záéíóúñ0-9.\s]{2,})/i;
         const match = text.match(regex);
-        
         if (match) {
             const calle1 = match[1].trim();
             const calle3 = match[3].trim();
-            // Limpiar posibles ruidos al final (puntos, comas, etc)
             return `${calle1} y ${calle3}`;
         }
         return null;
     }
 
     /**
-     * Convierte una dirección/intersección en coordenadas usando Nominatim.
+     * Geocodifica una dirección/intersección usando primero el motor unificado del servidor
+     * (Normalizador + "entre B y C" + Google + Overpass OSM) y Nominatim acotado si está offline.
      */
-    async function geocodeIntersection(query) {
-        try {
-            const url = `${NOMINATIM_BASE}?format=json&q=${encodeURIComponent(query)}&${DEFAULT_BOUNDS}`;
-            const response = await fetch(url, {
-                headers: { 'Accept-Language': 'es' }
-            });
-            const data = await response.json();
-            _isProcessing = false;
+    async function geocodeIntersection(query, city = 'Rosario') {
+        const normalizedQuery = normalizeRosarioStreets(query || '');
+        if (!normalizedQuery) return null;
 
-            if (data && data.length > 0) {
-                const result = {
-                    lat: parseFloat(data[0].lat),
-                    lng: parseFloat(data[0].lon)
-                };
-                _geocodeCache[query] = { coords: result, timestamp: Date.now() };
-                return result;
+        const cacheKey = `${city}|${normalizedQuery}`.toLowerCase();
+        const cached = _geocodeCache[cacheKey];
+        if (cached && (Date.now() - cached.timestamp < 3600000)) {
+            return cached.coords;
+        }
+
+        // 1. Backend Unificado /api/geocode (paridad exacta Web y Android)
+        try {
+            const apiBase = _resolveGeocodeApiBase();
+            const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            const timeoutId = controller ? setTimeout(() => controller.abort(), 12000) : null;
+            const backendUrl = `${apiBase}/api/geocode?address=${encodeURIComponent(normalizedQuery)}&city=${encodeURIComponent(city)}`;
+            const resp = await fetch(backendUrl, {
+                method: 'GET',
+                signal: controller ? controller.signal : undefined
+            });
+            if (timeoutId) clearTimeout(timeoutId);
+
+            if (resp && resp.ok) {
+                const data = await resp.json();
+                if (data && data.ok && !data.isFallbackCentroid && Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lng))) {
+                    const result = {
+                        lat: parseFloat(data.lat),
+                        lng: parseFloat(data.lng),
+                        formattedAddress: data.formattedAddress || data.normalizedAddress || normalizedQuery,
+                        provider: data.provider || 'backend_geocode'
+                    };
+                    _geocodeCache[cacheKey] = { coords: result, timestamp: Date.now() };
+                    return result;
+                }
             }
-        } catch (e) {
-            console.warn('🚨 TrafficAlerts: Error en geocoding:', e);
-            _isProcessing = false;
+        } catch (backendErr) {
+            console.warn('⚠️ TrafficAlerts: Backend /api/geocode no disponible, usando respaldo Nominatim:', backendErr.message || backendErr);
+        }
+
+        // 2. Respaldo de emergencia Nominatim acotado al Gran Rosario (rechaza centroides genéricos)
+        if (!/\bentre\b/i.test(normalizedQuery)) {
+            try {
+                const url = `${NOMINATIM_BASE}?format=jsonv2&q=${encodeURIComponent(`${normalizedQuery}, ${city}, Santa Fe, Argentina`)}&countrycodes=ar&limit=3&${DEFAULT_BOUNDS}`;
+                const response = await fetch(url, {
+                    headers: { 'Accept-Language': 'es' }
+                });
+                const data = await response.json();
+                _isProcessing = false;
+
+                if (Array.isArray(data)) {
+                    const valid = data.find(item => item.class !== 'boundary' && item.class !== 'place');
+                    if (valid) {
+                        const result = {
+                            lat: parseFloat(valid.lat),
+                            lng: parseFloat(valid.lon),
+                            formattedAddress: normalizedQuery,
+                            provider: 'nominatim_fallback'
+                        };
+                        _geocodeCache[cacheKey] = { coords: result, timestamp: Date.now() };
+                        return result;
+                    }
+                }
+            } catch (e) {
+                console.warn('🚨 TrafficAlerts: Error en geocoding de respaldo:', e);
+                _isProcessing = false;
+            }
         }
         return null;
     }
@@ -114,6 +213,7 @@
             location: location,
             lat: coords.lat,
             lng: coords.lng,
+            geocodeProvider: coords.provider || 'unified_geocode',
             timestamp: Date.now(),
             expiresAt: Date.now() + (60 * 60 * 1000), // 60 minutos
             authorName: post.author_name || 'Comunidad',
@@ -705,5 +805,5 @@
         }
     }
 
-    return { init, processPost, geocodeIntersection, speakAlert, startGlobalVoiceListener, onNewAlert, getLastAlerts };
+    return { init, processPost, geocodeIntersection, normalizeRosarioStreets, speakAlert, startGlobalVoiceListener, onNewAlert, getLastAlerts };
 })();

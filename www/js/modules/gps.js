@@ -155,6 +155,10 @@ const GPSModule = (() => {
     let _fleetShiftsRef = null;
     let _fleetDriverMarkers = {};
     let _fleetDriverInfo = {};
+    let _gpsGlobalAlertsRef = null;
+    let _gpsFleetAlertsRef = null;
+    let _gpsGlobalAlertsCache = {};
+    let _gpsFleetAlertsCache = {};
     let _activeShiftDrivers = new Set();
     let _activeShiftIds = new Set();
     let _hasActiveShiftsLoaded = false;
@@ -872,14 +876,37 @@ const GPSModule = (() => {
             setTimeout(() => _listenToFirebaseAlerts(), 1000);
             return;
         }
-        
-        console.log(`[GPS] Escuchando alertas de tráfico para flota: ${fleetId}`);
-        const alertsRef = firebase.database().ref(`fleets/${fleetId}/traffic_alerts`);
 
-        alertsRef.on('value', (snapshot) => {
-            const data = snapshot.val() || {};
-            console.log(`[GPS] Alertas recibidas de Firebase: ${Object.keys(data).length}`);
-            _updateMapMarkers(data);
+        if (_gpsGlobalAlertsRef) {
+            try { _gpsGlobalAlertsRef.off('value'); } catch (e) {}
+            _gpsGlobalAlertsRef = null;
+        }
+        if (_gpsFleetAlertsRef) {
+            try { _gpsFleetAlertsRef.off('value'); } catch (e) {}
+            _gpsFleetAlertsRef = null;
+        }
+        _gpsGlobalAlertsCache = {};
+        _gpsFleetAlertsCache = {};
+
+        const renderMergedAlerts = () => {
+            const merged = Object.assign({}, _gpsGlobalAlertsCache, _gpsFleetAlertsCache);
+            _updateMapMarkers(merged);
+        };
+
+        console.log(`[GPS] Escuchando alertas globales y de flota: ${fleetId}`);
+        _gpsGlobalAlertsRef = firebase.database().ref('global_traffic_alerts');
+        _gpsGlobalAlertsRef.on('value', (snapshot) => {
+            _gpsGlobalAlertsCache = snapshot.val() || {};
+            renderMergedAlerts();
+        }, (error) => {
+            console.error('[GPS] Error escuchando global_traffic_alerts:', error);
+        });
+
+        _gpsFleetAlertsRef = firebase.database().ref(`fleets/${fleetId}/traffic_alerts`);
+        _gpsFleetAlertsRef.on('value', (snapshot) => {
+            _gpsFleetAlertsCache = snapshot.val() || {};
+            console.log(`[GPS] Alertas recibidas de Firebase: ${Object.keys(_gpsFleetAlertsCache).length}`);
+            renderMergedAlerts();
         }, (error) => {
             console.error('[GPS] Error escuchando alertas de Firebase:', error);
         });

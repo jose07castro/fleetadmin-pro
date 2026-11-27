@@ -11,6 +11,9 @@ const WhatsappBot = require('./js/bot/whatsapp-bot');
 // Importar Agente Centinela IA (Google Gemini 2.5 Flash)
 const geminiAgent = require('./services/geminiAgent');
 
+// Importar Motor Unificado de Geocodificación (Rosario y Gran Rosario)
+const rosarioGeoAtlas = require('./services/rosarioGeoAtlas');
+
 // Importar Servicio de Fotomultas e Infracciones de Velocidad
 const SpeedInfractions = require('./services/speedInfractions');
 
@@ -4017,6 +4020,8 @@ app.post('/api/alerts/dynamic', async (req, res) => {
         let finalLat = Number(lat);
         let finalLng = Number(lng);
         let approximate = false;
+        let resolvedGeoLocation = null;
+        let geocodeProvider = 'gps_driver';
         let aiClassification = null;
 
         // 1. Si viene audio en base64
@@ -4043,11 +4048,14 @@ app.post('/api/alerts/dynamic', async (req, res) => {
                 
                 // Si la IA identificó una intersección o calle específica en el audio, geocodificarla con precisión
                 if (aiClassification.ubicacion) {
-                    const geo = await geminiAgent.geocodeLocation(aiClassification.ubicacion, 'Rosario');
+                    const detectedCity = rosarioGeoAtlas.detectCityFromText(`${aiClassification.ubicacion} ${transcribedText}`, 'Rosario');
+                    const geo = await geminiAgent.geocodeLocation(aiClassification.ubicacion, detectedCity);
                     if (geo && !geo.isFallbackCentroid && typeof geo.lat === 'number') {
                         finalLat = geo.lat;
                         finalLng = geo.lng;
                         approximate = Boolean(geo.approximate);
+                        resolvedGeoLocation = geo.formattedAddress || geo.normalizedAddress || aiClassification.ubicacion;
+                        geocodeProvider = geo.provider || 'atlas';
                         console.log(`🎯 [DYNAMIC-ALERT-GEO] Ubicación detectada en audio geocodificada con éxito: "${aiClassification.ubicacion}" -> ${finalLat}, ${finalLng} (approx=${approximate})`);
                     }
                 }
@@ -4065,19 +4073,23 @@ app.post('/api/alerts/dynamic', async (req, res) => {
         } else if (text) {
             // Reporte escrito: clasificar con Agente Centinela
             try {
+                const detectedCity = rosarioGeoAtlas.detectCityFromText(text, 'Rosario');
                 aiClassification = await geminiAgent.classifyTrafficReport(text, {
                     groupName: `Reporte escrito de ${authorName}`,
-                    city: 'Rosario'
+                    city: detectedCity
                 });
                 if (aiClassification) {
                     assignedType = aiClassification.tipo || assignedType;
                     vigenciaMinutos = aiClassification.vigenciaMinutos || 60;
                     if (aiClassification.ubicacion) {
-                        const geo = await geminiAgent.geocodeLocation(aiClassification.ubicacion, 'Rosario');
+                        const geoCity = rosarioGeoAtlas.detectCityFromText(`${aiClassification.ubicacion} ${text}`, detectedCity);
+                        const geo = await geminiAgent.geocodeLocation(aiClassification.ubicacion, geoCity);
                         if (geo && !geo.isFallbackCentroid && typeof geo.lat === 'number') {
                             finalLat = geo.lat;
                             finalLng = geo.lng;
                             approximate = Boolean(geo.approximate);
+                            resolvedGeoLocation = geo.formattedAddress || geo.normalizedAddress || aiClassification.ubicacion;
+                            geocodeProvider = geo.provider || 'atlas';
                             console.log(`🎯 [DYNAMIC-ALERT-GEO] Ubicación en texto geocodificada: "${aiClassification.ubicacion}" -> ${finalLat}, ${finalLng} (approx=${approximate})`);
                         }
                     }
@@ -4138,7 +4150,7 @@ app.post('/api/alerts/dynamic', async (req, res) => {
         const alertData = {
             id: alertId,
             type: assignedType,
-            location: (aiClassification && aiClassification.ubicacion) ? aiClassification.ubicacion : alertText,
+            location: resolvedGeoLocation || (aiClassification && aiClassification.ubicacion) || alertText,
             lat: safeLat,
             lng: safeLng,
             timestamp: Date.now(),
@@ -4151,6 +4163,7 @@ app.post('/api/alerts/dynamic', async (req, res) => {
             description: (aiClassification && aiClassification.descripcion) ? aiClassification.descripcion : ((finalVoiceMode === 'real') ? `Audio de ${authorName}` : alertText),
             censorApplied: detectedBadWordsInAudio,
             vigenciaMinutos: vigenciaMinutos,
+            geocodeProvider: geocodeProvider,
             isLifting: Boolean(aiClassification && aiClassification.esLevantado)
         };
 
@@ -4254,6 +4267,27 @@ app.post('/api/alerts/sentinel', async (req, res) => {
         res.status(500).json({ error: err.message });
     }
 });
+
+// ============================================
+// Endpoint Unificado de Geocodificación (Web y Android)
+// ============================================
+async function handleGeocodeRequest(req, res) {
+    try {
+        const address = String(req.body?.address || req.body?.q || req.query?.address || req.query?.q || '').trim();
+        const rawCity = String(req.body?.city || req.query?.city || '').trim();
+        if (!address) {
+            return res.status(400).json({ ok: false, error: 'Se requiere el parámetro address o q' });
+        }
+        const city = rawCity || rosarioGeoAtlas.detectCityFromText(address, 'Rosario');
+        const geo = await rosarioGeoAtlas.geocodeRosarioLocation(address, city);
+        return res.json({ ok: true, ...geo });
+    } catch (err) {
+        console.error('❌ [GEOCODE-API] Error:', err);
+        return res.status(500).json({ ok: false, error: err.message });
+    }
+}
+app.get('/api/geocode', handleGeocodeRequest);
+app.post('/api/geocode', handleGeocodeRequest);
 
 // ============================================
 // Endpoints de Notificaciones y Webhooks
