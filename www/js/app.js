@@ -256,7 +256,7 @@ if (window.location.hostname === 'localhost' ||
    ============================================ */
 
 const App = (() => {
-    const LOCAL_APP_VERSION = '1.2.253';
+    const LOCAL_APP_VERSION = '1.2.254';
     window.APP_VERSION = LOCAL_APP_VERSION;
 
     let _lastResumeTime = 0; // Top-level App IIFE
@@ -502,39 +502,127 @@ const App = (() => {
     }
 
     let _remoteRestartSubscribedKeys = new Set();
-    let _remoteRestartBootTs = Date.now();
     let _activeRemoteCmdTs = 0;
     let _deferredRemoteWatcher = null;
+    let _latestRestartHandler = null;
 
-    async function _writeRemoteAck(ackKeys, payload) {
-        if (typeof firebaseDB === 'undefined' || !Array.isArray(ackKeys) || ackKeys.length === 0) return;
+    function _getRemoteCommandServerOrigin() {
         try {
-            await Promise.all(ackKeys.map(k =>
-                firebaseDB.ref(`remote_commands/${k}/ack`).set(payload).catch(() => {})
-            ));
+            if (typeof window !== 'undefined' && window.location) {
+                if (window.location.protocol === 'file:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+                    return 'https://fleetadmin-web-nueva.onrender.com';
+                }
+                return window.location.origin || 'https://fleetadmin-web-nueva.onrender.com';
+            }
+        } catch (_) {}
+        return 'https://fleetadmin-web-nueva.onrender.com';
+    }
+
+    function _getRemoteCommandContext() {
+        const user = (typeof Auth !== 'undefined' && typeof Auth.getUser === 'function') ? Auth.getUser() : null;
+        const myId = (typeof Auth !== 'undefined' && typeof Auth.getUserId === 'function') ? Auth.getUserId() : null;
+        const fleetId = (typeof Auth !== 'undefined' && typeof Auth.getFleetId === 'function' ? Auth.getFleetId() : null)
+            || (typeof DB !== 'undefined' && typeof DB.getFleet === 'function' ? DB.getFleet() : null)
+            || localStorage.getItem('last_fleet_id')
+            || '-OnPd8HaV1VZWBnYQQX7';
+        const isOwnerUser = (typeof Auth !== 'undefined' && typeof Auth.isOwner === 'function') && Auth.isOwner();
+        const myIds = Array.from(new Set([myId, user?.id, user?.globalId, user?.fleetUserId].filter(Boolean).map(String)));
+        return { user, myIds, fleetId: String(fleetId), isOwnerUser };
+    }
+
+    async function _confirmRemoteCommandState(ackKeys, cmd, ackPayload, cmdPatch) {
+        const { fleetId } = _getRemoteCommandContext();
+        const keys = Array.isArray(ackKeys) ? Array.from(new Set(ackKeys.filter(Boolean).map(String))) : [];
+        if (keys.length === 0) return;
+
+        const rtdbOps = [];
+        if (typeof firebaseDB !== 'undefined') {
+            for (const k of keys) {
+                rtdbOps.push(
+                    firebaseDB.ref(`fleets/${fleetId}/remote_commands/${k}/ack`).set(ackPayload).catch(() => {})
+                );
+                if (cmdPatch) {
+                    rtdbOps.push(
+                        firebaseDB.ref(`fleets/${fleetId}/remote_commands/${k}/force_reload`).update(cmdPatch).catch(() => {})
+                    );
+                }
+                if (k !== 'all') {
+                    rtdbOps.push(
+                        firebaseDB.ref(`driver_positions/${k}/remote_command`).once('value').then((s) => {
+                            if (s && s.exists() && cmdPatch) {
+                                return firebaseDB.ref(`driver_positions/${k}/remote_command`).update(cmdPatch);
+                            }
+                        }).catch(() => {})
+                    );
+                }
+            }
+        }
+
+        // Respaldo HTTP directo al backend (escribe también en nodos AdminSDK con status='executed')
+        const httpAckOp = (async () => {
+            if (typeof fetch !== 'function') return;
+            const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 4000) : null;
+            try {
+                await fetch(`${_getRemoteCommandServerOrigin()}/api/bot/remote-command-ack`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    signal: ctrl ? ctrl.signal : undefined,
+                    body: JSON.stringify({
+                        fleetId,
+                        driverIds: keys,
+                        driverId: keys[0],
+                        commandId: ackPayload.commandId,
+                        commandTimestamp: ackPayload.commandTimestamp,
+                        status: ackPayload.status,
+                        phase: ackPayload.phase || 'reloading',
+                        appVersion: ackPayload.appVersion,
+                        requiredAndroidVersion: ackPayload.requiredAndroidVersion || null,
+                        platform: ackPayload.platform || 'Web',
+                        driverName: ackPayload.driverName || '',
+                        executedAt: ackPayload.executedAt || Date.now()
+                    })
+                });
+            } catch (_) {}
+            if (timer) clearTimeout(timer);
+        })();
+
+        try {
+            await Promise.all([...rtdbOps, httpAckOp]);
         } catch (_) {}
     }
 
+    async function _writeRemoteAck(ackKeys, payload) {
+        await _confirmRemoteCommandState(ackKeys, null, payload, null);
+    }
+
     async function _flushPostReloadRemoteAck() {
-        if (typeof firebaseDB === 'undefined') return;
         let raw = null;
         try { raw = localStorage.getItem('pending_remote_ack_payload'); } catch (_) {}
         if (!raw) return;
         try { localStorage.removeItem('pending_remote_ack_payload'); } catch (_) {}
         try {
             const info = JSON.parse(raw);
-            if (!info || !Array.isArray(info.ackKeys)) return;
+            if (!info || !Array.isArray(info.ackKeys) || info.ackKeys.length === 0) return;
             const localVer = _getLocalAppVersion();
-            await _writeRemoteAck(info.ackKeys, {
+            const nowMs = Date.now();
+            const ackPayload = {
                 commandId: info.commandId || '',
                 commandTimestamp: Number(info.commandTimestamp || 0),
-                status: 'EXECUTED',
+                status: 'executed',
                 phase: 'post_reload',
                 appVersion: localVer,
                 platform: _isNativeAndroidEnv() ? 'Android' : 'Web',
                 driverName: (typeof Auth !== 'undefined' && Auth.getUserName) ? Auth.getUserName() : '',
-                executedAt: Date.now(),
-                updatedAt: Date.now()
+                executedAt: nowMs,
+                updatedAt: nowMs
+            };
+            await _confirmRemoteCommandState(info.ackKeys, null, ackPayload, {
+                status: 'executed',
+                executedAt: nowMs,
+                executedAppVersion: localVer,
+                phase: 'post_reload',
+                updatedAt: nowMs
             });
             if (typeof reportAppVersionToServer === 'function') {
                 reportAppVersionToServer();
@@ -561,21 +649,30 @@ const App = (() => {
 
         const localVer = _getLocalAppVersion();
         const isNative = _isNativeAndroidEnv();
+        const driverNameStr = (typeof Auth !== 'undefined' && Auth.getUserName) ? Auth.getUserName() : '';
         const minAndroid = String(cmd.min_version_android || _latestVersionControlData?.min_version_android || '').replace(/^v/i, '').trim();
 
         // Caso Android nativo desactualizado respecto a Google Play (solo si el administrador activó force_update)
         const forceUpdateActive = (cmd.force_update === true) || (_latestVersionControlData?.force_update === true && cmd.force_update !== false);
         if (forceUpdateActive && isNative && minAndroid && _compareSemver(localVer, minAndroid) < 0) {
-            await _writeRemoteAck(ackKeys, {
+            const nowMs = Date.now();
+            await _confirmRemoteCommandState(ackKeys, cmd, {
                 commandId: cmd.commandId || ('cmd_' + cmdTs),
                 commandTimestamp: cmdTs,
-                status: 'PLAY_UPDATE_TRIGGERED',
+                status: 'play_update_triggered',
+                phase: 'play_update',
                 appVersion: localVer,
                 requiredAndroidVersion: minAndroid,
                 platform: 'Android',
-                driverName: (typeof Auth !== 'undefined' && Auth.getUserName) ? Auth.getUserName() : '',
-                executedAt: Date.now(),
-                updatedAt: Date.now()
+                driverName: driverNameStr,
+                executedAt: nowMs,
+                updatedAt: nowMs
+            }, {
+                status: 'executed',
+                executedAt: nowMs,
+                executedAppVersion: localVer,
+                phase: 'play_update',
+                updatedAt: nowMs
             });
             const playUrl = cmd.android_update_url || _latestVersionControlData?.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app';
             const updateMsg = cmd.update_message || 'El Administrador envió una actualización obligatoria disponible en Google Play.';
@@ -586,7 +683,7 @@ const App = (() => {
             return;
         }
 
-        // Guardar estado post-reload antes de limpiar caché y recargar
+        // PASO 1: Confirmar escritura en Firebase/backend (status = 'executed' + timestamp + appVersion) ANTES de recargar
         try {
             localStorage.setItem('pending_remote_ack_payload', JSON.stringify({
                 ackKeys,
@@ -595,29 +692,37 @@ const App = (() => {
             }));
         } catch (_) {}
 
-        await _writeRemoteAck(ackKeys, {
+        const execNow = Date.now();
+        await _confirmRemoteCommandState(ackKeys, cmd, {
             commandId: cmd.commandId || ('cmd_' + cmdTs),
             commandTimestamp: cmdTs,
-            status: 'EXECUTED',
+            status: 'executed',
             phase: 'reloading',
             appVersion: localVer,
             platform: isNative ? 'Android' : 'Web',
-            driverName: (typeof Auth !== 'undefined' && Auth.getUserName) ? Auth.getUserName() : '',
-            executedAt: Date.now(),
-            updatedAt: Date.now()
+            driverName: driverNameStr,
+            executedAt: execNow,
+            updatedAt: execNow
+        }, {
+            status: 'executed',
+            executedAt: execNow,
+            executedAppVersion: localVer,
+            phase: 'reloading',
+            updatedAt: execNow
         });
 
         try {
-            if (window.NativeServiceBridge && typeof window.NativeServiceBridge.restartGpsEngine === 'function') {
+            if (typeof window !== 'undefined' && window.NativeServiceBridge && typeof window.NativeServiceBridge.restartGpsEngine === 'function') {
                 window.NativeServiceBridge.restartGpsEngine();
             }
-            if (isNative && window.NativeServiceBridge && typeof window.NativeServiceBridge.triggerImmediatePlayStoreUpdate === 'function') {
+            if (isNative && typeof window !== 'undefined' && window.NativeServiceBridge && typeof window.NativeServiceBridge.triggerImmediatePlayStoreUpdate === 'function') {
                 window.NativeServiceBridge.triggerImmediatePlayStoreUpdate('');
             }
         } catch (_) {}
 
+        // PASO 2: Limpiar caché/Service Worker y recargar
         try {
-            if ('serviceWorker' in navigator) {
+            if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
                 const regs = await navigator.serviceWorker.getRegistrations();
                 await Promise.all(regs.map(async (r) => {
                     try { await r.update(); } catch (_) {}
@@ -627,9 +732,9 @@ const App = (() => {
         } catch (_) {}
 
         try {
-            if ('caches' in window) {
-                const names = await caches.keys();
-                await Promise.all(names.map(n => caches.delete(n)));
+            if (typeof window !== 'undefined' && 'caches' in window && window.caches) {
+                const names = await window.caches.keys();
+                await Promise.all(names.map(n => window.caches.delete(n)));
             }
         } catch (_) {}
 
@@ -638,41 +743,52 @@ const App = (() => {
         }
         setTimeout(() => {
             try {
-                window.location.reload(true);
+                if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
+                    window.location.reload(true);
+                }
             } catch (_) {
-                window.location.reload();
+                if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
+                    window.location.reload();
+                }
             }
-        }, 450);
+        }, 350);
     }
 
     function _initRemoteRestartListener() {
         if (typeof firebaseDB === 'undefined' || typeof Auth === 'undefined') return;
-        const currentUser = (typeof Auth.getUser === 'function') ? Auth.getUser() : null;
-        const myId = (typeof Auth.getUserId === 'function') ? Auth.getUserId() : null;
-        const isOwnerUser = (typeof Auth.isOwner === 'function') && Auth.isOwner();
-        const myIds = Array.from(new Set([myId, currentUser?.id, currentUser?.globalId].filter(Boolean).map(String)));
-        if (myIds.length === 0) return; // No escuchar si aún no hay sesión identificada
+        const ctx = _getRemoteCommandContext();
+        const currentUser = ctx.user;
+        const fleetId = ctx.fleetId;
+        const isOwnerUser = ctx.isOwnerUser;
+        const myIds = ctx.myIds;
+        if (myIds.length === 0) return;
 
-        // Si acabamos de recargar por una orden remota, reportar confirmación post_reload a /qr
+        // Si acabamos de recargar por una orden remota, reportar confirmación post_reload
         _flushPostReloadRemoteAck();
 
         const handleRestartSnapshot = async (snap) => {
-            const cmd = snap.val();
+            const cmd = snap && typeof snap.val === 'function' ? snap.val() : snap;
             if (!cmd || !cmd.timestamp) return;
+
+            // Solo reaccionar a órdenes nuevas con estado 'pending' (ignorar 'executed' o viejas al iniciar)
+            const cmdStatus = String(cmd.status || '').trim().toLowerCase();
+            if (cmdStatus !== 'pending') return;
+
             const cmdTs = Number(cmd.timestamp);
             const now = Date.now();
             const lastHandled = parseInt(localStorage.getItem('last_remote_restart_ts') || '0', 10);
 
             if (cmdTs <= lastHandled || cmdTs <= _activeRemoteCmdTs) return;
-            if (now - cmdTs > 10 * 60 * 1000) return; // Ignorar órdenes viejas (>10 min)
+            if (now - cmdTs > 15 * 60 * 1000) return;
 
+            const latestCtx = _getRemoteCommandContext();
             const rawTarget = cmd.targetDriverId ? String(cmd.targetDriverId).trim() : '';
             if (!rawTarget) return;
-            if (rawTarget === 'all' && isOwnerUser) return; // Nunca reiniciar al Administrador por comando grupal
+            if (rawTarget === 'all' && latestCtx.isOwnerUser) return;
             if (rawTarget !== 'all') {
-                const myIdSet = new Set(myIds);
+                const myIdSet = new Set(latestCtx.myIds);
                 const cmdTargets = [cmd.targetDriverId, cmd.targetFleetUserId].filter(Boolean).map(String);
-                const myName = ((currentUser?.name || (typeof Auth.getUserName === 'function' ? Auth.getUserName() : '')) || '').trim().toLowerCase();
+                const myName = ((latestCtx.user?.name || (typeof Auth.getUserName === 'function' ? Auth.getUserName() : '')) || '').trim().toLowerCase();
                 const targetName = (cmd.targetDriverName || '').trim().toLowerCase();
                 const idMatched = cmdTargets.some(tid => myIdSet.has(tid));
                 const nameMatched = Boolean(myName && targetName && myName === targetName);
@@ -680,18 +796,22 @@ const App = (() => {
             }
 
             _activeRemoteCmdTs = cmdTs;
-            const ackKeys = rawTarget === 'all' ? ['all', myIds[0]].filter(Boolean) : Array.from(new Set(myIds));
+            const ackKeys = rawTarget === 'all'
+                ? ['all', latestCtx.myIds[0]].filter(Boolean)
+                : Array.from(new Set([...latestCtx.myIds, cmd.targetDriverId, cmd.targetFleetUserId].filter(Boolean).map(String)));
 
-            // Protección de formularios/cobros en curso: diferir recarga hasta que guarde o cierre el formulario
+            // Protección de formularios/cobros en curso: esperar a que guarde
             if (_isActiveOperationInProgress()) {
-                await _writeRemoteAck(ackKeys, {
+                const defNow = Date.now();
+                await _confirmRemoteCommandState(ackKeys, cmd, {
                     commandId: cmd.commandId || ('cmd_' + cmdTs),
                     commandTimestamp: cmdTs,
-                    status: 'DEFERRED_SAVING',
+                    status: 'deferred_saving',
+                    phase: 'deferred_saving',
                     appVersion: _getLocalAppVersion(),
                     driverName: (typeof Auth.getUserName === 'function') ? Auth.getUserName() : '',
-                    updatedAt: Date.now()
-                });
+                    updatedAt: defNow
+                }, null);
                 _showPendingUpdateBanner(cmd.min_version_web || _getLocalAppVersion());
                 if (typeof Components !== 'undefined' && typeof Components.showToast === 'function') {
                     Components.showToast('🔄 Actualización remota en espera: se aplicará apenas guardes el formulario actual.', 'warning');
@@ -705,7 +825,26 @@ const App = (() => {
                 return;
             }
 
-            _executeRemoteForceReload(cmd, ackKeys);
+            await _executeRemoteForceReload(cmd, ackKeys);
+        };
+
+        _latestRestartHandler = handleRestartSnapshot;
+
+        const subscribeKeys = (keysList) => {
+            keysList.forEach((key) => {
+                const fk = `fleet_rc:${fleetId}:${key}`;
+                if (!_remoteRestartSubscribedKeys.has(fk)) {
+                    _remoteRestartSubscribedKeys.add(fk);
+                    firebaseDB.ref(`fleets/${fleetId}/remote_commands/${key}/force_reload`).on('value', handleRestartSnapshot);
+                }
+                if (key !== 'all') {
+                    const pk = `pos_rc:${key}`;
+                    if (!_remoteRestartSubscribedKeys.has(pk)) {
+                        _remoteRestartSubscribedKeys.add(pk);
+                        firebaseDB.ref(`driver_positions/${key}/remote_command`).on('value', handleRestartSnapshot);
+                    }
+                }
+            });
         };
 
         try {
@@ -713,20 +852,44 @@ const App = (() => {
             if (!isOwnerUser) {
                 keysToListen.push('all');
             }
-            keysToListen.forEach((key) => {
-                const rk = `remote:${key}`;
-                if (!_remoteRestartSubscribedKeys.has(rk)) {
-                    _remoteRestartSubscribedKeys.add(rk);
-                    firebaseDB.ref(`remote_commands/${key}/force_reload`).on('value', handleRestartSnapshot);
-                }
-                const sk = `legacy:${key}`;
-                if (!_remoteRestartSubscribedKeys.has(sk)) {
-                    _remoteRestartSubscribedKeys.add(sk);
-                    firebaseDB.ref(`system_commands/restart_by_user/${key}`).on('value', handleRestartSnapshot);
-                }
-            });
+            subscribeKeys(keysToListen);
+
+            // Resolver también el fleetUserId por si el turno/select usó la clave interna de flota
+            if (typeof Auth.getFleetUserRecord === 'function') {
+                Auth.getFleetUserRecord().then((rec) => {
+                    if (rec && rec.id && !myIds.includes(String(rec.id))) {
+                        if (currentUser && !currentUser.fleetUserId) currentUser.fleetUserId = String(rec.id);
+                        subscribeKeys([String(rec.id)]);
+                    }
+                }).catch(() => {});
+            }
         } catch (e) {
             console.warn('⚠️ [REMOTE-RESTART] Error instalando listener aislado:', e);
+        }
+    }
+
+    async function checkPendingRemoteRestart() {
+        if (typeof firebaseDB === 'undefined' || typeof Auth === 'undefined') return;
+        const ctx = _getRemoteCommandContext();
+        if (!ctx.myIds.length) return;
+        if (!_latestRestartHandler) {
+            _initRemoteRestartListener();
+        }
+        const handler = _latestRestartHandler;
+        if (!handler) return;
+
+        const keys = [...ctx.myIds];
+        if (!ctx.isOwnerUser) keys.push('all');
+
+        for (const k of keys) {
+            try {
+                const s1 = await firebaseDB.ref(`fleets/${ctx.fleetId}/remote_commands/${k}/force_reload`).once('value');
+                if (s1 && s1.val()) await handler(s1);
+                if (k !== 'all') {
+                    const s2 = await firebaseDB.ref(`driver_positions/${k}/remote_command`).once('value');
+                    if (s2 && s2.val()) await handler(s2);
+                }
+            } catch (_) {}
         }
     }
 
@@ -1345,6 +1508,9 @@ const App = (() => {
             if (!realtimeListenersActive) {
                 startRealtimeSync();
             }
+
+            // 5.1 Verificar si llegó una orden de reinicio remoto mientras usaba Uber/DiDi
+            checkPendingRemoteRestart().catch(() => {});
 
             // 5.5. CRÍTICO: Reiniciar SOS listener (se muere en background móvil)
             if (typeof SOSModule !== 'undefined') {
@@ -2301,7 +2467,12 @@ const App = (() => {
         previewForceUpdateModal,
         dismissPreviewForceUpdateModal,
         showForcedUpdateScreen,
-        checkPendingUpdateAfterSave
+        checkPendingUpdateAfterSave,
+        checkPendingRemoteRestart,
+        _debug: {
+            handleRemoteRestartSnapshot: (snap) => _latestRestartHandler ? _latestRestartHandler(snap) : Promise.resolve(),
+            initRemoteRestartListener: _initRemoteRestartListener
+        }
     };
 })();
 

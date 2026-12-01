@@ -173,12 +173,32 @@ const DB = (() => {
         }
         // ═══ FIN DIAGNÓSTICO ═══
 
+        // Validación defensiva de turnos antes de persistir
+        if (storeName === 'shifts' && !(typeof Auth !== 'undefined' && typeof Auth.isOwner === 'function' && Auth.isOwner() && Auth.getActiveView && Auth.getActiveView() === 'admin')) {
+            const startOdo = Number(newItem.startOdometer);
+            if (isNaN(startOdo) || startOdo <= 0) {
+                throw new Error('Revisar datos de kilometraje: el odómetro inicial debe ser mayor a 0.');
+            }
+        }
+
         await ref.set(newItem);
         return ref.key;
     }
 
     async function put(storeName, data) {
         if (!data.id) throw new Error('put() requiere un ID');
+        const isAdminEditing = (typeof Auth !== 'undefined' && typeof Auth.isOwner === 'function' && Auth.isOwner());
+        if (storeName === 'shifts' && data.status === 'completed' && !isAdminEditing) {
+            const sKm = Number(data.startOdometer);
+            const eKm = Number(data.endOdometer);
+            const earn = Number(data.earnings);
+            if (isNaN(eKm) || eKm <= sKm || (eKm - sKm) > 400) {
+                throw new Error('Revisar datos de kilometraje: la diferencia entre el odómetro inicial y final supera el límite permitido de 400 km por turno.');
+            }
+            if (isNaN(earn) || earn < 1000) {
+                throw new Error('Revisar datos de dinero: el monto ingresado no puede ser menor a $1.000. Ingresá el importe completo sin abreviar (ej. 60000 en lugar de 60).');
+            }
+        }
         let sanitized = _sanitizeForFirebase(data);
         if (storeName === 'users') sanitized = _prepareUserForWrite(sanitized);
         const updated = {

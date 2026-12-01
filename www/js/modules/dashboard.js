@@ -122,7 +122,7 @@ window.DashboardModule = (() => {
             const annActive = !!annData?.bannerActive;
             const annOwnerText = annOwnerData?.bannerText || '';
             const annOwnerActive = !!annOwnerData?.bannerActive;
-            const currentAppVer = window.APP_VERSION || '1.2.253';
+            const currentAppVer = window.APP_VERSION || '1.2.254';
             const vcMinWeb = vcData?.min_version_web || currentAppVer;
             const vcMinAndroid = vcData?.min_version_android || '1.2.245';
             const vcUpdateMsg = vcData?.update_message || 'Mejoras críticas de rendimiento, rastreo GPS en tiempo real y estabilidad general.';
@@ -296,7 +296,7 @@ window.DashboardModule = (() => {
                                 <div class="form-group" style="margin-bottom:0;">
                                     <label class="form-label">Versión mínima Web / PWA</label>
                                     <div style="display:flex; gap:6px;">
-                                        <input type="text" class="form-input" id="vcMinWeb" value="${vcMinWeb.replace(/"/g, '&quot;')}" placeholder="Ej: 1.2.253" style="font-weight:700;">
+                                        <input type="text" class="form-input" id="vcMinWeb" value="${vcMinWeb.replace(/"/g, '&quot;')}" placeholder="Ej: 1.2.254" style="font-weight:700;">
                                         <button type="button" class="btn btn-sm" style="background:var(--bg-tertiary); border:1px solid var(--border-color);" onclick="DashboardModule.bumpVersionInput('vcMinWeb')" title="Subir versión +1">+1</button>
                                     </div>
                                 </div>
@@ -1299,7 +1299,7 @@ window.DashboardModule = (() => {
         }
         const enabled = !!forceEnabled;
         const minAndroid = (document.getElementById('vcMinAndroid')?.value || '1.2.245').replace(/^v/i, '').trim() || '1.2.245';
-        const minWeb = (document.getElementById('vcMinWeb')?.value || (window.APP_VERSION || '1.2.253')).replace(/^v/i, '').trim();
+        const minWeb = (document.getElementById('vcMinWeb')?.value || (window.APP_VERSION || '1.2.254')).replace(/^v/i, '').trim();
         try {
             if (typeof firebaseDB !== 'undefined') {
                 await firebaseDB.ref('app_config/version_control').update({
@@ -1417,50 +1417,73 @@ window.DashboardModule = (() => {
         if (btn) { btn.disabled = true; btn.textContent = '⏳ Enviando...'; }
 
         try {
-            if (typeof firebaseDB === 'undefined') throw new Error('Firebase no conectado');
-            const now = Date.now();
-            const fleetId = Auth.getFleetId();
+            const fleetId = Auth.getFleetId() || '-OnPd8HaV1VZWBnYQQX7';
+            const serverOrigin = (window.location.protocol === 'file:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+                ? 'https://fleetadmin-web-nueva.onrender.com'
+                : window.location.origin;
 
-            const cmdPayload = {
-                timestamp: now,
-                targetDriverId: targetId,
-                targetFleetUserId: targetId === 'all' ? null : targetFleetUserId,
-                targetDriverName: targetId === 'all' ? 'Todos' : targetName,
-                clearCache: true,
-                requestedBy: Auth.getUserName() || 'dashboard_owner'
-            };
-
-            // Aislar comando en el nodo exclusivo del usuario elegido (o /all para choferes)
-            if (targetId === 'all') {
-                await firebaseDB.ref('system_commands/restart_by_user/all').set(cmdPayload);
-            } else {
-                const ops = [firebaseDB.ref(`system_commands/restart_by_user/${targetId}`).set(cmdPayload)];
-                if (targetFleetUserId && targetFleetUserId !== targetId) {
-                    ops.push(firebaseDB.ref(`system_commands/restart_by_user/${targetFleetUserId}`).set(cmdPayload));
-                }
-                await Promise.all(ops);
-            }
-            firebaseDB.ref('system_commands/restart_apps').remove().catch(() => {});
-
-            // También refrescar únicamente el turno activo correspondiente (si existe)
+            let sentViaServer = false;
             let refreshedCount = 0;
-            const activeShifts = await DB.getActiveShifts();
-            const normTarget = targetName.trim().toLowerCase();
-            for (const s of (activeShifts || [])) {
-                if (!s || !s.id) continue;
-                const sDid = String(s.driverId || '');
-                const sDname = String(s.driverName || '').trim().toLowerCase();
-                const isMatch = targetId === 'all' ||
-                    (sDid && (sDid === targetId || sDid === targetFleetUserId)) ||
-                    (normTarget && sDname === normTarget);
-                if (isMatch && fleetId) {
-                    await firebaseDB.ref(`fleets/${fleetId}/shifts/${s.id}`).update({ remoteRefreshTs: now });
-                    refreshedCount++;
+            try {
+                const resp = await fetch(`${serverOrigin}/api/bot/restart-driver-apps`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        driverId: targetId,
+                        driverName: targetName,
+                        fleetId,
+                        requestedBy: Auth.getUserName() || 'dashboard_owner'
+                    })
+                });
+                const json = await resp.json();
+                if (resp.ok && json && json.ok) {
+                    sentViaServer = true;
+                    refreshedCount = Number(json.refreshedShifts || 0);
+                }
+            } catch (_) {}
+
+            if (!sentViaServer) {
+                if (typeof firebaseDB === 'undefined') throw new Error('Sin conexión con servidor ni Firebase');
+                const now = Date.now();
+                const cmdPayload = {
+                    commandId: `cmd_${now}`,
+                    timestamp: now,
+                    status: 'pending',
+                    fleetId,
+                    targetDriverId: targetId,
+                    targetFleetUserId: targetId === 'all' ? null : targetFleetUserId,
+                    targetDriverName: targetId === 'all' ? 'Todos' : targetName,
+                    clearCache: true,
+                    forceUpdateCheck: true,
+                    requestedBy: Auth.getUserName() || 'dashboard_owner'
+                };
+                const initAck = {
+                    commandId: cmdPayload.commandId,
+                    commandTimestamp: now,
+                    status: 'pending',
+                    targetDriverName: cmdPayload.targetDriverName,
+                    updatedAt: now
+                };
+
+                if (targetId === 'all') {
+                    await Promise.all([
+                        firebaseDB.ref(`fleets/${fleetId}/remote_commands/all/force_reload`).set(cmdPayload),
+                        firebaseDB.ref(`fleets/${fleetId}/remote_commands/all/ack`).set(initAck)
+                    ]);
+                } else {
+                    const ops = [];
+                    const idList = Array.from(new Set([targetId, targetFleetUserId].filter(Boolean)));
+                    for (const uid of idList) {
+                        ops.push(firebaseDB.ref(`fleets/${fleetId}/remote_commands/${uid}/force_reload`).set(cmdPayload));
+                        ops.push(firebaseDB.ref(`fleets/${fleetId}/remote_commands/${uid}/ack`).set(initAck));
+                    }
+                    ops.push(firebaseDB.ref(`driver_positions/${targetId}/remote_command`).set(cmdPayload));
+                    await Promise.all(ops);
                 }
             }
 
             const who = targetId === 'all' ? 'toda la flota' : targetName;
-            Components.showToast(`✅ Orden de reinicio enviada únicamente a "${who}" (${refreshedCount} turno activo resincronizado)`, 'success');
+            Components.showToast(`✅ Orden de reinicio enviada a "${who}" (${refreshedCount} turno activo resincronizado)`, 'success');
         } catch (e) {
             Components.showToast('❌ Error enviando orden de reinicio: ' + e.message, 'danger');
         } finally {

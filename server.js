@@ -1356,12 +1356,28 @@ app.get('/qr', async (req, res) => {
             box.innerHTML = html;
         }
 
+        function _formatHoraAR(tsMs) {
+            try {
+                return new Date(tsMs || Date.now()).toLocaleTimeString('es-AR', {
+                    timeZone: 'America/Argentina/Buenos_Aires',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    hour12: false
+                });
+            } catch (_) {
+                const d = new Date(tsMs || Date.now());
+                return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+            }
+        }
+
         function _startRestartAckPolling(driverId, fleetUserId, commandTimestamp, whoLabel) {
             if (_restartAckPollTimer) {
                 clearInterval(_restartAckPollTimer);
                 _restartAckPollTimer = null;
             }
             const startedAt = Date.now();
+            let gotDeferred = false;
+            let confirmedOnce = false;
             _setRestartAckBox('#1e293b', '#38bdf8', '#bae6fd',
                 '⏳ Orden enviada a <b>' + whoLabel + '</b>. Esperando confirmación del teléfono...');
 
@@ -1378,57 +1394,77 @@ app.get('/qr', async (req, res) => {
                     if (!st || !st.ok) return;
 
                     const ack = st.ack;
-                    const verRaw = (ack && ack.appVersion) || st.liveAppVersion || '';
+                    const cmdNode = st.command;
+                    const verRaw = (ack && ack.appVersion) || (cmdNode && cmdNode.executedAppVersion) || st.liveAppVersion || '';
                     const verLabel = verRaw ? ('v' + String(verRaw).replace(/^v/i, '')) : 'v?';
 
-                    if (ack && Number(ack.commandTimestamp || 0) >= Number(commandTimestamp || 0)) {
-                        if (ack.status === 'DEFERRED_SAVING') {
-                            _setRestartAckBox('rgba(245, 158, 11, 0.14)', '#f59e0b', '#fde68a',
-                                '🟡 Orden recibida por <b>' + whoLabel + '</b> (' + verLabel + ') — Esperando que guarde un formulario/cobro en curso...');
-                            return;
-                        }
-                        if (ack.status === 'PLAY_UPDATE_TRIGGERED') {
-                            const reqVer = ack.requiredAndroidVersion ? ('v' + String(ack.requiredAndroidVersion).replace(/^v/i, '')) : 'Google Play';
-                            _setRestartAckBox('rgba(16, 185, 129, 0.15)', '#10b981', '#6ee7b7',
-                                '✅ Orden ejecutada - ' + verLabel + ' • 📲 Google Play In-App Update activado (requerida ' + reqVer + ')');
-                            clearInterval(_restartAckPollTimer);
-                            _restartAckPollTimer = null;
-                            showToast('✅ Play Store Update activado en ' + whoLabel);
-                            return;
-                        }
-                        if (ack.status === 'EXECUTED') {
-                            const phaseNote = ack.phase === 'post_reload' ? ' • Caché limpiada y app recargada' : ' • Recargando...';
-                            _setRestartAckBox('rgba(16, 185, 129, 0.16)', '#10b981', '#6ee7b7',
-                                '✅ Orden ejecutada - ' + verLabel + phaseNote);
-                            const sel = document.getElementById('restartDriverSelect');
-                            if (sel && sel.selectedIndex > 0) {
-                                const curOpt = sel.options[sel.selectedIndex];
-                                if (curOpt && curOpt.value === driverId && verRaw) {
-                                    const dName = curOpt.getAttribute('data-name') || whoLabel;
-                                    const dotPrefix = curOpt.textContent.startsWith('🟢') ? '🟢 ' : '⚪ ';
-                                    curOpt.textContent = dotPrefix + dName + ' (' + verLabel + ')';
-                                }
-                            }
-                            if (ack.phase === 'post_reload') {
-                                clearInterval(_restartAckPollTimer);
-                                _restartAckPollTimer = null;
-                                showToast('✅ Orden ejecutada en ' + whoLabel + ' - ' + verLabel);
-                            }
-                            return;
-                        }
+                    const ackStatus = ack && ack.status ? String(ack.status).toLowerCase() : '';
+                    const ackTs = Number((ack && ack.commandTimestamp) || 0);
+                    const cmdStatus = cmdNode && cmdNode.status ? String(cmdNode.status).toLowerCase() : '';
+                    const cmdTs = Number((cmdNode && cmdNode.timestamp) || 0);
+                    const targetTs = Number(commandTimestamp || 0);
+
+                    const matchesAck = ack && ackTs >= targetTs;
+                    const matchesCmdExec = cmdNode && cmdTs >= targetTs && cmdStatus === 'executed';
+
+                    if (matchesAck && ackStatus === 'deferred_saving') {
+                        gotDeferred = true;
+                        _setRestartAckBox('rgba(245, 158, 11, 0.14)', '#f59e0b', '#fde68a',
+                            '🟡 Orden recibida por <b>' + whoLabel + '</b> (' + verLabel + ') — Esperando que guarde un formulario/cobro en curso...');
+                        return;
                     }
 
-                    if (Date.now() - startedAt > 45000) {
+                    if (matchesAck && ackStatus === 'play_update_triggered') {
+                        const reqVer = ack.requiredAndroidVersion ? ('v' + String(ack.requiredAndroidVersion).replace(/^v/i, '')) : 'Google Play';
+                        const hhmm = _formatHoraAR(ack.executedAt || ack.updatedAt);
+                        _setRestartAckBox('rgba(16, 185, 129, 0.15)', '#10b981', '#6ee7b7',
+                            '✅ Confirmado y reiniciado a las <b>' + hhmm + '</b> (' + verLabel + ') • 📲 Google Play Update (' + reqVer + ')');
                         clearInterval(_restartAckPollTimer);
                         _restartAckPollTimer = null;
-                        _setRestartAckBox('rgba(148, 163, 184, 0.12)', '#64748b', '#cbd5e1',
-                            '📡 Orden en cola para <b>' + whoLabel + '</b>. Se ejecutará apenas el teléfono reconecte con internet o abra la app.');
+                        showToast('✅ Play Store Update activado en ' + whoLabel);
+                        return;
+                    }
+
+                    if ((matchesAck && ackStatus === 'executed') || matchesCmdExec) {
+                        const execTs = (ack && (ack.executedAt || ack.updatedAt)) || (cmdNode && cmdNode.executedAt) || Date.now();
+                        const hhmm = _formatHoraAR(execTs);
+                        const phase = (ack && ack.phase) || (cmdNode && cmdNode.phase) || '';
+                        const bgNote = (ack && ack.platform && String(ack.platform).includes('Background')) ? ' (segundo plano)' : '';
+                        _setRestartAckBox('rgba(16, 185, 129, 0.16)', '#10b981', '#6ee7b7',
+                            '✅ Confirmado y reiniciado a las <b>' + hhmm + '</b> (' + verLabel + ')' + bgNote);
+
+                        const sel = document.getElementById('restartDriverSelect');
+                        if (sel && sel.selectedIndex > 0) {
+                            const curOpt = sel.options[sel.selectedIndex];
+                            if (curOpt && curOpt.value === driverId && verRaw) {
+                                const dName = curOpt.getAttribute('data-name') || whoLabel;
+                                const dotPrefix = curOpt.textContent.startsWith('🟢') ? '🟢 ' : '⚪ ';
+                                curOpt.textContent = dotPrefix + dName + ' (' + verLabel + ')';
+                            }
+                        }
+
+                        if (!confirmedOnce) {
+                            confirmedOnce = true;
+                            showToast('✅ Confirmado y reiniciado en ' + whoLabel + ' (' + verLabel + ')');
+                        }
+                        if (phase === 'post_reload' || phase === 'background_executed' || (Date.now() - startedAt > 12000)) {
+                            clearInterval(_restartAckPollTimer);
+                            _restartAckPollTimer = null;
+                        }
+                        return;
+                    }
+
+                    if (!gotDeferred && !confirmedOnce && (Date.now() - startedAt > 20000)) {
+                        clearInterval(_restartAckPollTimer);
+                        _restartAckPollTimer = null;
+                        _setRestartAckBox('rgba(239, 68, 68, 0.14)', '#ef4444', '#fecaca',
+                            '⚠️ Sin respuesta (app cerrada o sin conexión) — <b>' + whoLabel + '</b>. La orden queda pendiente para ejecutarse al reconectar.');
                     }
                 } catch (_) {}
             };
 
             pollOnce();
-            _restartAckPollTimer = setInterval(pollOnce, 1500);
+            _restartAckPollTimer = setInterval(pollOnce, 1200);
         }
 
         async function restartDriverApps() {
@@ -1900,18 +1936,22 @@ app.post('/api/bot/restart-driver-apps', async (req, res) => {
             if (vcSnap.val()) vcVal = vcSnap.val();
         } catch (_) {}
 
-        // 1. Comando aislado por nodo de usuario (remote_commands/{userId}/force_reload + retrocompatibilidad system_commands)
-        // NUNCA escribir en nodo global compartido para evitar reiniciar al Administrador u otros usuarios.
+        // 1. Comando aislado con estado explícito 'pending' en rutas accesibles 200 OK por Web/Android:
+        //    - fleets/{fleetId}/remote_commands/{userId}/force_reload + ack
+        //    - driver_positions/{userId}/remote_command
+        //    - Espejos en remote_commands/{userId}/... y system_commands/restart_by_user/{userId}
         const cmdPayload = {
             commandId: `cmd_${now}`,
             timestamp: now,
+            status: 'pending',
+            fleetId,
             targetDriverId,
             targetFleetUserId,
             targetDriverName,
             clearCache: true,
             forceUpdateCheck: true,
             force_update: vcVal.force_update === true,
-            min_version_web: vcVal.min_version_web || '1.2.251',
+            min_version_web: vcVal.min_version_web || '1.2.254',
             min_version_android: vcVal.min_version_android || '1.2.245',
             android_update_url: vcVal.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app',
             update_message: vcVal.update_message || 'Actualización obligatoria enviada por el Administrador.',
@@ -1921,28 +1961,31 @@ app.post('/api/bot/restart-driver-apps', async (req, res) => {
         const initAckPayload = {
             commandId: cmdPayload.commandId,
             commandTimestamp: now,
-            status: 'PENDING',
+            status: 'pending',
             targetDriverName,
             updatedAt: now
         };
 
         if (targetDriverId === 'all') {
             await Promise.all([
+                db.ref(`fleets/${fleetId}/remote_commands/all/force_reload`).set(cmdPayload),
+                db.ref(`fleets/${fleetId}/remote_commands/all/ack`).set(initAckPayload),
                 db.ref('remote_commands/all/force_reload').set(cmdPayload),
                 db.ref('remote_commands/all/ack').set(initAckPayload),
                 db.ref('system_commands/restart_by_user/all').set(cmdPayload)
             ]);
         } else {
             const writeOps = [];
-            if (targetDriverId) {
-                writeOps.push(db.ref(`remote_commands/${targetDriverId}/force_reload`).set(cmdPayload));
-                writeOps.push(db.ref(`remote_commands/${targetDriverId}/ack`).set(initAckPayload));
-                writeOps.push(db.ref(`system_commands/restart_by_user/${targetDriverId}`).set(cmdPayload));
+            const idList = Array.from(new Set([targetDriverId, targetFleetUserId].filter(Boolean)));
+            for (const uid of idList) {
+                writeOps.push(db.ref(`fleets/${fleetId}/remote_commands/${uid}/force_reload`).set(cmdPayload));
+                writeOps.push(db.ref(`fleets/${fleetId}/remote_commands/${uid}/ack`).set(initAckPayload));
+                writeOps.push(db.ref(`remote_commands/${uid}/force_reload`).set(cmdPayload));
+                writeOps.push(db.ref(`remote_commands/${uid}/ack`).set(initAckPayload));
+                writeOps.push(db.ref(`system_commands/restart_by_user/${uid}`).set(cmdPayload));
             }
-            if (targetFleetUserId && targetFleetUserId !== targetDriverId) {
-                writeOps.push(db.ref(`remote_commands/${targetFleetUserId}/force_reload`).set(cmdPayload));
-                writeOps.push(db.ref(`remote_commands/${targetFleetUserId}/ack`).set(initAckPayload));
-                writeOps.push(db.ref(`system_commands/restart_by_user/${targetFleetUserId}`).set(cmdPayload));
+            if (targetDriverId) {
+                writeOps.push(db.ref(`driver_positions/${targetDriverId}/remote_command`).set(cmdPayload));
             }
             await Promise.all(writeOps);
         }
@@ -1983,7 +2026,66 @@ app.post('/api/bot/restart-driver-apps', async (req, res) => {
     }
 });
 
-// Estado en tiempo real (ACK + versión) de orden remota de reinicio/actualización
+// Confirmación (ACK) directa vía HTTP desde Web/Android ANTES de limpiar caché / recargar
+app.post('/api/bot/remote-command-ack', async (req, res) => {
+    try {
+        const db = WhatsappBot.getDb();
+        if (!db) return res.status(503).json({ ok: false, error: 'Database not ready' });
+
+        const body = req.body || {};
+        const fleetId = String(body.fleetId || '-OnPd8HaV1VZWBnYQQX7').trim();
+        const rawIds = Array.isArray(body.driverIds) ? body.driverIds : [body.driverId, body.fleetUserId];
+        const ids = Array.from(new Set(rawIds.filter(Boolean).map(x => String(x).trim()).filter(Boolean)));
+        if (ids.length === 0) {
+            return res.status(400).json({ ok: false, error: 'driverId required' });
+        }
+
+        const now = Date.now();
+        const normStatus = String(body.status || 'executed').toLowerCase();
+        const appVersion = String(body.appVersion || '').replace(/^v/i, '').trim();
+        const cmdTs = Number(body.commandTimestamp || now);
+
+        const ackPayload = {
+            commandId: String(body.commandId || ('cmd_' + cmdTs)),
+            commandTimestamp: cmdTs,
+            status: normStatus,
+            phase: String(body.phase || 'reloading'),
+            appVersion,
+            requiredAndroidVersion: body.requiredAndroidVersion || null,
+            platform: String(body.platform || 'Web'),
+            driverName: String(body.driverName || ''),
+            executedAt: Number(body.executedAt || now),
+            updatedAt: now
+        };
+
+        const cmdPatch = {
+            status: normStatus === 'deferred_saving' ? 'pending' : 'executed',
+            executedAt: ackPayload.executedAt,
+            executedAppVersion: appVersion,
+            phase: ackPayload.phase,
+            updatedAt: now
+        };
+
+        const ops = [];
+        for (const uid of ids) {
+            ops.push(db.ref(`fleets/${fleetId}/remote_commands/${uid}/ack`).set(ackPayload).catch(() => {}));
+            ops.push(db.ref(`fleets/${fleetId}/remote_commands/${uid}/force_reload`).update(cmdPatch).catch(() => {}));
+            ops.push(db.ref(`remote_commands/${uid}/ack`).set(ackPayload).catch(() => {}));
+            ops.push(db.ref(`remote_commands/${uid}/force_reload`).update(cmdPatch).catch(() => {}));
+            if (uid !== 'all') {
+                ops.push(db.ref(`driver_positions/${uid}/remote_command`).update(cmdPatch).catch(() => {}));
+            }
+        }
+        await Promise.all(ops);
+        console.log(`✅ [REMOTE-RESTART-ACK] Confirmado (${normStatus}/${ackPayload.phase}) para [${ids.join(',')}] v${appVersion || '?'}`);
+        res.json({ ok: true, ack: ackPayload });
+    } catch (e) {
+        console.error('❌ Error en /api/bot/remote-command-ack:', e.message);
+        res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+// Estado en tiempo real (ACK + comando + versión) de orden remota de reinicio/actualización
 app.get('/api/bot/restart-command-status', async (req, res) => {
     try {
         const db = WhatsappBot.getDb();
@@ -1997,7 +2099,18 @@ app.get('/api/bot/restart-command-status', async (req, res) => {
             return res.status(400).json({ ok: false, error: 'driverId required' });
         }
 
-        const [ackPrimarySnap, ackFleetSnap, posSnap, posFleetSnap, userSnap] = await Promise.all([
+        const [
+            fleetAckA, fleetAckB,
+            fleetCmdA, fleetCmdB,
+            posCmdSnap,
+            legacyAckA, legacyAckB,
+            posSnap, posFleetSnap, userSnap
+        ] = await Promise.all([
+            driverId ? db.ref(`fleets/${fleetId}/remote_commands/${driverId}/ack`).once('value').catch(() => null) : null,
+            (fleetUserId && fleetUserId !== driverId) ? db.ref(`fleets/${fleetId}/remote_commands/${fleetUserId}/ack`).once('value').catch(() => null) : null,
+            driverId ? db.ref(`fleets/${fleetId}/remote_commands/${driverId}/force_reload`).once('value').catch(() => null) : null,
+            (fleetUserId && fleetUserId !== driverId) ? db.ref(`fleets/${fleetId}/remote_commands/${fleetUserId}/force_reload`).once('value').catch(() => null) : null,
+            (driverId && driverId !== 'all') ? db.ref(`driver_positions/${driverId}/remote_command`).once('value').catch(() => null) : null,
             driverId ? db.ref(`remote_commands/${driverId}/ack`).once('value').catch(() => null) : null,
             (fleetUserId && fleetUserId !== driverId) ? db.ref(`remote_commands/${fleetUserId}/ack`).once('value').catch(() => null) : null,
             driverId ? db.ref(`driver_positions/${driverId}`).once('value').catch(() => null) : null,
@@ -2005,13 +2118,44 @@ app.get('/api/bot/restart-command-status', async (req, res) => {
             (fleetUserId || driverId) ? db.ref(`fleets/${fleetId}/users/${fleetUserId || driverId}`).once('value').catch(() => null) : null
         ]);
 
-        const ackA = ackPrimarySnap ? ackPrimarySnap.val() : null;
-        const ackB = ackFleetSnap ? ackFleetSnap.val() : null;
-        let ack = ackA || ackB || null;
-        if (ackA && ackB) {
-            const tA = Number(ackA.updatedAt || ackA.executedAt || 0);
-            const tB = Number(ackB.updatedAt || ackB.executedAt || 0);
-            ack = tB > tA ? ackB : ackA;
+        const ackCandidates = [
+            fleetAckA ? fleetAckA.val() : null,
+            fleetAckB ? fleetAckB.val() : null,
+            legacyAckA ? legacyAckA.val() : null,
+            legacyAckB ? legacyAckB.val() : null
+        ].filter(Boolean);
+
+        const rankStatus = (st) => {
+            const s = String(st || '').toLowerCase();
+            if (s === 'executed' || s === 'play_update_triggered') return 3;
+            if (s === 'deferred_saving') return 2;
+            return 1;
+        };
+        let ack = null;
+        for (const cand of ackCandidates) {
+            if (!ack) { ack = cand; continue; }
+            const rC = rankStatus(cand.status);
+            const rA = rankStatus(ack.status);
+            const tC = Number(cand.updatedAt || cand.executedAt || 0);
+            const tA = Number(ack.updatedAt || ack.executedAt || 0);
+            if (rC > rA || (rC === rA && tC > tA)) {
+                ack = cand;
+            }
+        }
+
+        const cmdCandidates = [
+            fleetCmdA ? fleetCmdA.val() : null,
+            fleetCmdB ? fleetCmdB.val() : null,
+            posCmdSnap ? posCmdSnap.val() : null
+        ].filter(Boolean);
+        let command = null;
+        for (const c of cmdCandidates) {
+            if (!command) { command = c; continue; }
+            if (String(c.status || '').toLowerCase() === 'executed' && String(command.status || '').toLowerCase() !== 'executed') {
+                command = c;
+            } else if (Number(c.updatedAt || c.executedAt || c.timestamp || 0) > Number(command.updatedAt || command.executedAt || command.timestamp || 0)) {
+                command = c;
+            }
         }
 
         const posA = posSnap ? posSnap.val() : null;
@@ -2019,7 +2163,7 @@ app.get('/api/bot/restart-command-status', async (req, res) => {
         const usr = userSnap ? userSnap.val() : null;
         const liveAppVersion = (posA && posA.appVersion) || (posB && posB.appVersion) || (usr && usr.appVersion) || (ack && ack.appVersion) || '';
 
-        res.json({ ok: true, ack, liveAppVersion });
+        res.json({ ok: true, ack, command, liveAppVersion });
     } catch (e) {
         res.status(500).json({ ok: false, error: e.message });
     }
@@ -4975,6 +5119,120 @@ app.delete('/api/admin/alcoholemia/:fleetId/:recordId', async (req, res) => {
 
         await db.ref(`admin_alcoholemia_records/${fleetId}/${recordId}`).remove();
         res.json({ ok: true, deletedId: recordId });
+    } catch (e) {
+        res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+// ============================================
+// Validación Estricta de Turnos (Kilometraje, Vehículo y Dinero)
+// Respaldo del servidor para Web y Android
+// ============================================
+const MAX_SHIFT_KM = 400;
+const MIN_SHIFT_EARNINGS = 1000;
+
+function validateShiftBusinessRules({ mode, startOdometer, endOdometer, lastVehicleOdometer, earnings, isAdmin }) {
+    const formatKmAR = (n) => Math.round(Number(n) || 0).toLocaleString('es-AR');
+
+    if (mode === 'start') {
+        const startKm = Number(startOdometer);
+        const lastKm = Number(lastVehicleOdometer) || 0;
+        if (isNaN(startKm) || startKm <= 0) {
+            return { ok: false, field: 'startOdometer', error: 'Revisar datos de kilometraje: ingresá el odómetro inicial válido del vehículo.' };
+        }
+        if (!isAdmin && lastKm > 0 && (startKm < lastKm || (startKm - lastKm) > MAX_SHIFT_KM)) {
+            return {
+                ok: false,
+                field: 'startOdometer',
+                error: `Revisar datos de kilometraje: el valor ingresado no coincide con el último registro de este vehículo (Último: ${formatKmAR(lastKm)} km). Verificá que hayas seleccionado el auto correcto y revisá el tablero.`
+            };
+        }
+        return { ok: true, lastVehicleOdometer: lastKm };
+    }
+
+    if (mode === 'end') {
+        const startKm = Number(startOdometer);
+        const endKm = Number(endOdometer);
+        const kmRecorridos = endKm - startKm;
+        const cleanEarnings = Number(earnings);
+
+        if (isNaN(endKm) || endKm <= startKm) {
+            return {
+                ok: false,
+                field: 'endOdometer',
+                error: `Revisar datos de kilometraje: el odómetro final debe ser mayor al odómetro inicial (${formatKmAR(startKm)} km) y no superar el límite permitido de ${MAX_SHIFT_KM} km por turno.`
+            };
+        }
+        if (!isAdmin && kmRecorridos > MAX_SHIFT_KM) {
+            return {
+                ok: false,
+                field: 'endOdometer',
+                error: 'Revisar datos de kilometraje: la diferencia entre el odómetro inicial y final supera el límite permitido de 400 km por turno.'
+            };
+        }
+        if (!isAdmin && (isNaN(cleanEarnings) || cleanEarnings < MIN_SHIFT_EARNINGS)) {
+            return {
+                ok: false,
+                field: 'earnings',
+                error: 'Revisar datos de dinero: el monto ingresado no puede ser menor a $1.000. Ingresá el importe completo sin abreviar (ej. 60000 en lugar de 60).'
+            };
+        }
+        return { ok: true, kmRecorridos, earnings: isNaN(cleanEarnings) ? 0 : cleanEarnings };
+    }
+
+    return { ok: false, error: 'Modo de validación inválido' };
+}
+
+app.post('/api/shifts/validate', async (req, res) => {
+    try {
+        const body = req.body || {};
+        const fleetId = String(body.fleetId || '-OnPd8HaV1VZWBnYQQX7').trim();
+        const mode = String(body.mode || '').trim();
+        const vehicleId = body.vehicleId ? String(body.vehicleId).trim() : '';
+        const shiftId = body.shiftId ? String(body.shiftId).trim() : '';
+        const isAdmin = body.isAdmin === true;
+
+        const db = WhatsappBot.getDb();
+        let lastVehicleOdometer = Number(body.lastVehicleOdometer) || 0;
+        let startOdometer = Number(body.startOdometer);
+
+        if (db && vehicleId) {
+            try {
+                const [vehSnap, shiftsSnap] = await Promise.all([
+                    db.ref(`fleets/${fleetId}/vehicles/${vehicleId}`).once('value'),
+                    db.ref(`fleets/${fleetId}/shifts`).once('value')
+                ]);
+                const veh = vehSnap.val();
+                if (veh && Number(veh.currentOdometer) > lastVehicleOdometer) {
+                    lastVehicleOdometer = Number(veh.currentOdometer);
+                }
+                const allShifts = shiftsSnap.val() || {};
+                for (const s of Object.values(allShifts)) {
+                    if (!s || String(s.vehicleId) !== vehicleId) continue;
+                    const cand = Math.max(Number(s.endOdometer) || 0, Number(s.startOdometer) || 0);
+                    if (s.status === 'completed' && cand > lastVehicleOdometer) {
+                        lastVehicleOdometer = cand;
+                    }
+                    if (shiftId && String(s.id || '') === shiftId && Number(s.startOdometer) > 0) {
+                        startOdometer = Number(s.startOdometer);
+                    }
+                }
+            } catch (_) {}
+        }
+
+        const result = validateShiftBusinessRules({
+            mode,
+            startOdometer,
+            endOdometer: body.endOdometer,
+            lastVehicleOdometer,
+            earnings: body.earnings,
+            isAdmin
+        });
+
+        if (!result.ok) {
+            return res.status(400).json(result);
+        }
+        res.json(result);
     } catch (e) {
         res.status(500).json({ ok: false, error: e.message });
     }

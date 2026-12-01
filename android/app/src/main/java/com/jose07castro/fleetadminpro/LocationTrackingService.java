@@ -241,6 +241,7 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
     private DatabaseReference globalAlertsRef;
     private DatabaseReference remoteRestartRef;
     private DatabaseReference remoteRestartAllRef;
+    private DatabaseReference remoteRestartPosRef;
     private String userId;
     private String driverName;
     private String fleetId;
@@ -599,6 +600,9 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
             }
             if (remoteRestartAllRef != null) {
                 remoteRestartAllRef.removeEventListener(remoteRestartListener);
+            }
+            if (remoteRestartPosRef != null) {
+                remoteRestartPosRef.removeEventListener(remoteRestartListener);
             }
         } catch (Exception ignored) {}
 
@@ -1862,7 +1866,8 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
             }
         }
 
-        // Listener de reinicio / actualización remota AISLADO por usuario (system_commands/restart_by_user/{userId})
+        // Listener de reinicio / actualización remota AISLADO por usuario en rutas abiertas de Firebase RTDB
+        // (fleets/{fleetId}/remote_commands/{userId}/force_reload y driver_positions/{userId}/remote_command)
         try {
             if (remoteRestartRef != null) {
                 remoteRestartRef.removeEventListener(remoteRestartListener);
@@ -1872,18 +1877,34 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                 remoteRestartAllRef.removeEventListener(remoteRestartListener);
                 remoteRestartAllRef = null;
             }
+            if (remoteRestartPosRef != null) {
+                remoteRestartPosRef.removeEventListener(remoteRestartListener);
+                remoteRestartPosRef = null;
+            }
             SharedPreferences rolePrefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
             String savedRole = rolePrefs.getString("userRole", "");
             boolean isAdminRole = "owner".equalsIgnoreCase(savedRole) || "titular".equalsIgnoreCase(savedRole);
+            String effectiveFleetId = (fleetId != null && !fleetId.trim().isEmpty()) ? fleetId.trim() : "-OnPd8HaV1VZWBnYQQX7";
 
             if (userId != null && !userId.trim().isEmpty()) {
-                remoteRestartRef = FirebaseDatabase.getInstance().getReference("system_commands/restart_by_user").child(userId.trim());
+                String cleanUid = userId.trim();
+                remoteRestartRef = FirebaseDatabase.getInstance()
+                    .getReference("fleets").child(effectiveFleetId).child("remote_commands").child(cleanUid).child("force_reload");
+                remoteRestartRef.keepSynced(true);
                 remoteRestartRef.addValueEventListener(remoteRestartListener);
+
+                remoteRestartPosRef = FirebaseDatabase.getInstance()
+                    .getReference("driver_positions").child(cleanUid).child("remote_command");
+                remoteRestartPosRef.keepSynced(true);
+                remoteRestartPosRef.addValueEventListener(remoteRestartListener);
+
                 if (!isAdminRole) {
-                    remoteRestartAllRef = FirebaseDatabase.getInstance().getReference("system_commands/restart_by_user").child("all");
+                    remoteRestartAllRef = FirebaseDatabase.getInstance()
+                        .getReference("fleets").child(effectiveFleetId).child("remote_commands").child("all").child("force_reload");
+                    remoteRestartAllRef.keepSynced(true);
                     remoteRestartAllRef.addValueEventListener(remoteRestartListener);
                 }
-                Log.i(TAG, "🔄 [REMOTE-RESTART] Escuchando nodo aislado restart_by_user/" + userId.trim() + " (adminRole=" + isAdminRole + ")");
+                Log.i(TAG, "🔄 [REMOTE-RESTART] Escuchando fleets/" + effectiveFleetId + "/remote_commands/" + cleanUid + " y driver_positions/" + cleanUid + "/remote_command (adminRole=" + isAdminRole + ")");
             } else {
                 Log.i(TAG, "ℹ️ [REMOTE-RESTART] userId vacío en LocationTrackingService; sin suscripción remota.");
             }
@@ -1896,12 +1917,19 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
         @Override
         public void onDataChange(@NonNull DataSnapshot snapshot) {
             try {
+                if (!snapshot.exists()) return;
                 Object tsObj = snapshot.child("timestamp").getValue();
                 if (tsObj == null) return;
                 long cmdTs = Long.parseLong(String.valueOf(tsObj));
-                if (cmdTs <= serviceStartTime) return;
+                long nowMs = System.currentTimeMillis();
+
+                // Solo reaccionar a órdenes activas con estado 'pending' (ignorar 'executed' y órdenes antiguas >15 min)
+                String cmdStatus = snapshot.child("status").getValue(String.class);
+                if (cmdStatus == null || !"pending".equalsIgnoreCase(cmdStatus.trim())) return;
+                if (nowMs - cmdTs > 15 * 60 * 1000L) return;
 
                 if (userId == null || userId.trim().isEmpty()) return;
+                String cleanUid = userId.trim();
 
                 SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
                 String roleCheck = prefs.getString("userRole", "");
@@ -1913,7 +1941,7 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                 if (targetId == null || targetId.trim().isEmpty()) return;
                 if ("all".equalsIgnoreCase(targetId.trim()) && isAdminRole) return;
                 if (!"all".equalsIgnoreCase(targetId.trim())) {
-                    boolean idMatched = targetId.equals(userId) || (targetFleetUserId != null && targetFleetUserId.equals(userId));
+                    boolean idMatched = targetId.equals(cleanUid) || (targetFleetUserId != null && targetFleetUserId.equals(cleanUid));
                     boolean nameMatched = (driverName != null && targetName != null && driverName.trim().equalsIgnoreCase(targetName.trim()));
                     if (!idMatched && !nameMatched) {
                         return;
@@ -1921,23 +1949,74 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                 }
                 long lastHandled = prefs.getLong("last_remote_restart_ts", 0L);
                 if (cmdTs <= lastHandled) return;
-                prefs.edit().putLong("last_remote_restart_ts", cmdTs).apply();
 
-                Log.i(TAG, "🔄 [REMOTE-RESTART] Reiniciando motores GPS nativos y actualizando WebView...");
+                // Si la app está en primer plano con WebView activo, delegar a JS para respetar protección de formularios y confirmación await
+                if (isAppInForeground && MainActivity.webView != null) {
+                    Log.i(TAG, "🔄 [REMOTE-RESTART] App en primer plano — delegando a WebView JS checkPendingRemoteRestart()");
+                    MainActivity.webView.post(() -> {
+                        try {
+                            if (MainActivity.webView != null) {
+                                MainActivity.webView.evaluateJavascript("if(window.App && App.checkPendingRemoteRestart) App.checkPendingRemoteRestart();", null);
+                            }
+                        } catch (Exception ignored) {}
+                    });
+                    return;
+                }
+
+                // App en SEGUNDO PLANO (chofer usando Uber/DiDi):
+                // 1. Marcar como ejecutado en SharedPreferences para no repetir en loop
+                prefs.edit().putLong("last_remote_restart_ts", cmdTs).apply();
+                Log.i(TAG, "🔄 [REMOTE-RESTART-BG] Ejecutando orden en segundo plano (Uber/DiDi activos). Reiniciando GPS y confirmando ACK...");
+
                 stopLocationUpdates();
                 startLocationUpdates();
                 requestImmediateGpsFix();
 
-                if (MainActivity.webView != null) {
-                    MainActivity.webView.post(() -> {
-                        try {
-                            if (MainActivity.webView != null) {
-                                MainActivity.webView.clearCache(true);
-                                MainActivity.webView.reload();
-                            }
-                        } catch (Exception ignored) {}
+                // 2. Confirmar primero en Firebase (status='executed' + appVersion + executedAt) ANTES de recargar WebView
+                String effectiveFleetId = (fleetId != null && !fleetId.trim().isEmpty()) ? fleetId.trim() : "-OnPd8HaV1VZWBnYQQX7";
+                String cmdId = snapshot.child("commandId").getValue(String.class);
+                if (cmdId == null) cmdId = "cmd_" + cmdTs;
+                String currentVer = "";
+                try {
+                    String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+                    if (v != null) currentVer = v.replace("v", "").trim();
+                } catch (Exception ignored) {}
+
+                Map<String, Object> execPatch = new HashMap<>();
+                execPatch.put("status", "executed");
+                execPatch.put("executedAt", nowMs);
+                execPatch.put("executedAppVersion", currentVer);
+                execPatch.put("phase", "background_executed");
+                execPatch.put("updatedAt", nowMs);
+
+                Map<String, Object> ackPayload = new HashMap<>();
+                ackPayload.put("commandId", cmdId);
+                ackPayload.put("commandTimestamp", cmdTs);
+                ackPayload.put("status", "executed");
+                ackPayload.put("phase", "background_executed");
+                ackPayload.put("appVersion", currentVer);
+                ackPayload.put("platform", "Android (Background)");
+                ackPayload.put("driverName", driverName != null ? driverName : "");
+                ackPayload.put("executedAt", nowMs);
+                ackPayload.put("updatedAt", nowMs);
+
+                FirebaseDatabase fbDb = FirebaseDatabase.getInstance();
+                fbDb.getReference("driver_positions").child(cleanUid).child("remote_command").updateChildren(execPatch);
+                fbDb.getReference("fleets").child(effectiveFleetId).child("remote_commands").child(cleanUid).child("force_reload").updateChildren(execPatch);
+                fbDb.getReference("fleets").child(effectiveFleetId).child("remote_commands").child(cleanUid).child("ack")
+                    .setValue(ackPayload)
+                    .addOnCompleteListener(task -> {
+                        if (MainActivity.webView != null) {
+                            MainActivity.webView.post(() -> {
+                                try {
+                                    if (MainActivity.webView != null) {
+                                        MainActivity.webView.clearCache(true);
+                                        MainActivity.webView.reload();
+                                    }
+                                } catch (Exception ignored) {}
+                            });
+                        }
                     });
-                }
             } catch (Exception e) {
                 Log.w(TAG, "⚠️ Error procesando remoteRestartListener: " + e.getMessage());
             }

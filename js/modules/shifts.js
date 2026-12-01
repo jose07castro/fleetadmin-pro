@@ -12,6 +12,250 @@ const ShiftsModule = (() => {
     let _activeVehicleId = null;
     let _activeVehicleName = '';
     let _lastActiveShiftsQueryFailed = false;
+    let _vehicleLastOdoMap = {};
+
+    const MAX_SHIFT_KM = 400;
+    const MIN_SHIFT_EARNINGS = 1000;
+
+    function _formatKmAR(n) {
+        const num = Number(n);
+        if (isNaN(num)) return '0';
+        return Math.round(num).toLocaleString('es-AR');
+    }
+
+    function _formatMoneyAR(n) {
+        const num = Number(n);
+        if (isNaN(num)) return '$0';
+        const isInt = Math.abs(num - Math.round(num)) < 0.001;
+        return '$' + num.toLocaleString('es-AR', {
+            minimumFractionDigits: isInt ? 0 : 2,
+            maximumFractionDigits: 2
+        });
+    }
+
+    function _parseOdometerValue(raw) {
+        if (raw === undefined || raw === null) return NaN;
+        let s = String(raw).trim().replace(/\s+/g, '');
+        if (!s) return NaN;
+        if (/^\d{1,3}(\.\d{3})+$/.test(s)) {
+            s = s.replace(/\./g, '');
+        } else {
+            s = s.replace(/,/g, '.');
+            const parts = s.split('.');
+            if (parts.length > 2) s = parts.slice(0, -1).join('') + '.' + parts[parts.length - 1];
+        }
+        const n = parseFloat(s);
+        return (isNaN(n) || n <= 0) ? NaN : n;
+    }
+
+    function _parseEarningsARS(raw) {
+        if (raw === undefined || raw === null) return NaN;
+        let s = String(raw).trim().replace(/[\$\s]/g, '');
+        if (!s) return NaN;
+        if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(s)) {
+            s = s.replace(/\./g, '').replace(',', '.');
+        } else if (/^\d+\.\d{3}$/.test(s)) {
+            s = s.replace(/\./g, '');
+        } else if (/^\d+(,\d{1,2})?$/.test(s)) {
+            s = s.replace(',', '.');
+        } else {
+            const dots = (s.match(/\./g) || []).length;
+            if (dots > 1) s = s.replace(/\./g, '').replace(',', '.');
+            else s = s.replace(/,/g, '.');
+        }
+        const n = parseFloat(s);
+        return isNaN(n) ? NaN : n;
+    }
+
+    function _getVehicleLastOdometer(vehicle, completedShiftsList) {
+        let best = Number(vehicle?.currentOdometer) || 0;
+        const vid = vehicle && vehicle.id ? String(vehicle.id) : '';
+        if (vid && Array.isArray(completedShiftsList)) {
+            for (const s of completedShiftsList) {
+                if (!s || String(s.vehicleId) !== vid) continue;
+                const cand = Math.max(Number(s.endOdometer) || 0, Number(s.startOdometer) || 0);
+                if (cand > best) best = cand;
+            }
+        }
+        return best;
+    }
+
+    function _validateStartShiftData({ odometerKm, lastOdometer }) {
+        if (isNaN(odometerKm) || odometerKm <= 0) {
+            return {
+                ok: false,
+                error: 'Revisar datos de kilometraje: ingresá un odómetro inicial válido.'
+            };
+        }
+        const last = Number(lastOdometer) || 0;
+        if (last > 0 && (odometerKm < last || (odometerKm - last) > MAX_SHIFT_KM)) {
+            return {
+                ok: false,
+                error: `Revisar datos de kilometraje: el valor ingresado no coincide con el último registro de este vehículo (Último: ${_formatKmAR(last)} km). Verificá que hayas seleccionado el auto correcto y revisá el tablero.`
+            };
+        }
+        return { ok: true };
+    }
+
+    function _validateEndShiftData({ startOdometer, endOdometer, earningsRaw }) {
+        const startKm = Number(startOdometer) || 0;
+        const endKm = typeof endOdometer === 'number' ? endOdometer : _parseOdometerValue(endOdometer);
+        const earnings = typeof earningsRaw === 'number' ? earningsRaw : _parseEarningsARS(earningsRaw);
+
+        if (isNaN(endKm) || endKm <= startKm) {
+            return {
+                ok: false,
+                field: 'endOdometer',
+                error: `Revisar datos de kilometraje: el odómetro final debe ser mayor al odómetro inicial (${_formatKmAR(startKm)} km) y no superar el límite permitido de ${MAX_SHIFT_KM} km por turno.`
+            };
+        }
+        const kmRecorridos = endKm - startKm;
+        if (kmRecorridos > MAX_SHIFT_KM) {
+            return {
+                ok: false,
+                field: 'endOdometer',
+                error: `Revisar datos de kilometraje: la diferencia entre el odómetro inicial y final supera el límite permitido de ${MAX_SHIFT_KM} km por turno.`
+            };
+        }
+        if (isNaN(earnings) || earnings < MIN_SHIFT_EARNINGS) {
+            return {
+                ok: false,
+                field: 'earnings',
+                error: 'Revisar datos de dinero: el monto ingresado no puede ser menor a $1.000. Ingresá el importe completo sin abreviar (ej. 60000 en lugar de 60).'
+            };
+        }
+        return { ok: true, kmRecorridos, endOdometer: endKm, earnings };
+    }
+
+    function _getServerOriginShifts() {
+        try {
+            if (typeof window !== 'undefined' && window.location) {
+                if (window.location.protocol === 'file:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+                    return 'https://fleetadmin-web-nueva.onrender.com';
+                }
+                return window.location.origin || 'https://fleetadmin-web-nueva.onrender.com';
+            }
+        } catch (_) {}
+        return 'https://fleetadmin-web-nueva.onrender.com';
+    }
+
+    async function _validateShiftOnServer(payload) {
+        if (typeof fetch !== 'function') return null;
+        try {
+            const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 3500) : null;
+            const res = await fetch(`${_getServerOriginShifts()}/api/shifts/validate`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                signal: ctrl ? ctrl.signal : undefined,
+                body: JSON.stringify(payload)
+            });
+            if (timer) clearTimeout(timer);
+            const json = await res.json().catch(() => null);
+            return { status: res.status, data: json };
+        } catch (_) {
+            return null; // Offline fallback a validación local
+        }
+    }
+
+    function onStartShiftInputChange() {
+        const sel = document.getElementById('shiftVehicle');
+        const opt = sel && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+        const vid = sel ? sel.value : '';
+        const lastOdo = Number(opt?.getAttribute('data-last-odo') ?? _vehicleLastOdoMap[vid] ?? 0);
+
+        const hintEl = document.getElementById('shiftVehicleLastOdoHint');
+        if (hintEl) {
+            if (lastOdo > 0) {
+                hintEl.innerHTML = `🧭 Último odómetro registrado: <strong>${_formatKmAR(lastOdo)} km</strong> (Rango válido al iniciar: <strong>${_formatKmAR(lastOdo)}</strong> a <strong>${_formatKmAR(lastOdo + MAX_SHIFT_KM)} km</strong>)`;
+            } else {
+                hintEl.innerHTML = `🧭 Vehículo sin odómetro previo registrado.`;
+            }
+        }
+
+        const rawStart = document.getElementById('shiftOdometerStart')?.value;
+        const errBox = document.getElementById('shiftStartErrorBox');
+        if (!errBox) return;
+
+        if (!rawStart || !String(rawStart).trim()) {
+            errBox.style.display = 'none';
+            errBox.textContent = '';
+            return;
+        }
+        const odoKm = Units.toKm(_parseOdometerValue(rawStart));
+        const check = _validateStartShiftData({ odometerKm: odoKm, lastOdometer: lastOdo });
+        if (!check.ok) {
+            errBox.style.display = 'block';
+            errBox.textContent = '🚨 ' + check.error;
+        } else {
+            errBox.style.display = 'none';
+            errBox.textContent = '';
+        }
+    }
+
+    function onEndShiftInputChange(startOdoKm) {
+        const startKm = Number(startOdoKm) || 0;
+        const rawEnd = document.getElementById('shiftOdometerEnd')?.value;
+        const rawEarn = document.getElementById('shiftEarnings')?.value;
+
+        const kmPrevEl = document.getElementById('shiftEndKmPreview');
+        const odoErrEl = document.getElementById('shiftEndOdoErrorBox');
+        if (rawEnd && String(rawEnd).trim()) {
+            const endKm = Units.toKm(_parseOdometerValue(rawEnd));
+            if (isNaN(endKm) || endKm <= startKm) {
+                if (kmPrevEl) kmPrevEl.style.display = 'none';
+                if (odoErrEl) {
+                    odoErrEl.style.display = 'block';
+                    odoErrEl.textContent = `🚨 Revisar datos de kilometraje: el odómetro final debe ser mayor al odómetro inicial (${_formatKmAR(startKm)} km) y no superar el límite permitido de ${MAX_SHIFT_KM} km por turno.`;
+                }
+            } else {
+                const diff = endKm - startKm;
+                if (diff > MAX_SHIFT_KM) {
+                    if (kmPrevEl) kmPrevEl.style.display = 'none';
+                    if (odoErrEl) {
+                        odoErrEl.style.display = 'block';
+                        odoErrEl.textContent = `🚨 Revisar datos de kilometraje: la diferencia entre el odómetro inicial y final supera el límite permitido de ${MAX_SHIFT_KM} km por turno. (Calculado: ${_formatKmAR(diff)} km)`;
+                    }
+                } else {
+                    if (odoErrEl) odoErrEl.style.display = 'none';
+                    if (kmPrevEl) {
+                        kmPrevEl.style.display = 'block';
+                        kmPrevEl.textContent = `📏 Recorrido calculado: ${_formatKmAR(diff)} km (máximo permitido: ${MAX_SHIFT_KM} km)`;
+                    }
+                }
+            }
+        } else {
+            if (kmPrevEl) kmPrevEl.style.display = 'none';
+            if (odoErrEl) odoErrEl.style.display = 'none';
+        }
+
+        const earnPrevEl = document.getElementById('shiftEarningsPreview');
+        const earnErrEl = document.getElementById('shiftEndEarningsErrorBox');
+        if (rawEarn !== undefined && rawEarn !== null && String(rawEarn).trim() !== '') {
+            const earnVal = _parseEarningsARS(rawEarn);
+            if (isNaN(earnVal) || earnVal < MIN_SHIFT_EARNINGS) {
+                if (earnPrevEl) {
+                    earnPrevEl.style.display = 'block';
+                    earnPrevEl.style.color = '#f87171';
+                    earnPrevEl.textContent = `Monto a registrar: ${isNaN(earnVal) ? '$0' : _formatMoneyAR(earnVal)} (Mínimo requerido: $1.000)`;
+                }
+                if (earnErrEl) {
+                    earnErrEl.style.display = 'block';
+                    earnErrEl.textContent = '🚨 Revisar datos de dinero: el monto ingresado no puede ser menor a $1.000. Ingresá el importe completo sin abreviar (ej. 60000 en lugar de 60).';
+                }
+            } else {
+                if (earnPrevEl) {
+                    earnPrevEl.style.display = 'block';
+                    earnPrevEl.style.color = '#34d399';
+                    earnPrevEl.textContent = `💰 Monto a registrar: ${_formatMoneyAR(earnVal)}`;
+                }
+                if (earnErrEl) earnErrEl.style.display = 'none';
+            }
+        } else {
+            if (earnPrevEl) earnPrevEl.style.display = 'none';
+            if (earnErrEl) earnErrEl.style.display = 'none';
+        }
+    }
 
     function selectShiftType(type) {
         selectedShiftType = type;
@@ -226,8 +470,12 @@ const ShiftsModule = (() => {
                 vehicleDriverMap[String(s.vehicleId)] = s.driverName || 'Otro chofer';
             }
 
-            // Solo traemos los últimos 20 completados, sin congelar la pestaña
-            const completed = await DB.getRecentCompletedShifts(20);
+            // Solo traemos los últimos 60 completados para historial y odómetro de referencia por vehículo
+            const completed = await DB.getRecentCompletedShifts(60);
+            _vehicleLastOdoMap = {};
+            for (const v of vehicles) {
+                _vehicleLastOdoMap[String(v.id)] = _getVehicleLastOdometer(v, completed);
+            }
             const myCompleted = completed.filter(s => String(s.driverId) === String(driverId))
                 .sort((a, b) => new Date(b.startTime) - new Date(a.startTime));
 
@@ -292,24 +540,28 @@ const ShiftsModule = (() => {
 
                 <div class="form-group">
                     <label class="form-label">${I18n.t('shift_select_vehicle')}</label>
-                    <select class="form-select" id="shiftVehicle">
+                    <select class="form-select" id="shiftVehicle" onchange="ShiftsModule.onStartShiftInputChange()">
                         ${vehicles.map(v => {
                 const isOccupied = occupiedVehicleIds.has(String(v.id));
                 const usedBy = vehicleDriverMap[String(v.id)] || '';
                 const vIcon = v.vehicleType === 'moto' ? '🏍️' : '🚗';
                 const vSub = (v.vehicleType === 'moto' && v.motoSubType) ? ` [${v.motoSubType === 'cadete' ? 'Cadete' : 'Remis'}]` : '';
+                const lastOdo = _vehicleLastOdoMap[String(v.id)] || 0;
+                const lastLabel = lastOdo > 0 ? `Último: ${_formatKmAR(lastOdo)} km` : 'Sin registro previo';
                 if (isOccupied) {
-                    return `<option value="${v.id}" disabled style="color:#ef4444; font-weight:600;">🔒 ${vIcon} ${v.name} — ${v.plate}${vSub} (En uso por ${usedBy})</option>`;
+                    return `<option value="${v.id}" data-last-odo="${lastOdo}" disabled style="color:#ef4444; font-weight:600;">🔒 ${vIcon} ${v.name} — ${v.plate}${vSub} (${lastLabel}) — En uso por ${usedBy}</option>`;
                 }
-                return `<option value="${v.id}">✅ ${vIcon} ${v.name} — ${v.plate}${vSub}</option>`;
+                return `<option value="${v.id}" data-last-odo="${lastOdo}">✅ ${vIcon} ${v.name} — ${v.plate}${vSub} (${lastLabel})</option>`;
             }).join('')}
                     </select>
+                    <div id="shiftVehicleLastOdoHint" style="margin-top:6px; font-size:0.8rem; color:#38bdf8; font-weight:600;"></div>
                 </div>
 
                 <div class="form-group">
                     <label class="form-label">${I18n.t('shift_odometer_start')} (${Units.distanceLabel()})</label>
-                    <input type="number" class="form-input" id="shiftOdometerStart"
-                        placeholder="${I18n.t('shift_odometer_start')}" inputmode="numeric">
+                    <input type="text" class="form-input" id="shiftOdometerStart"
+                        placeholder="Ej: 196149" inputmode="numeric" oninput="ShiftsModule.onStartShiftInputChange()">
+                    <div id="shiftStartErrorBox" style="display:none; margin-top:8px; padding:10px 12px; border-radius:8px; background:rgba(239,68,68,0.14); border:1.5px solid #ef4444; color:#fecaca; font-size:0.84rem; font-weight:700; line-height:1.4;"></div>
                 </div>
 
                 ${Components.renderPhotoCapture('shiftOdoStart', I18n.t('shift_odometer_photo'))}
@@ -325,6 +577,7 @@ const ShiftsModule = (() => {
                 ${tableHtml}
             </div>
         `;
+        setTimeout(() => ShiftsModule.onStartShiftInputChange(), 40);
         } catch (e) {
             console.error('Error in _hydratedDriverView', e);
             document.getElementById('shiftsContent').innerHTML = `<p style="color:red; text-align:center;">Error cargando turnos: ${e.message}</p>`;
@@ -443,17 +696,23 @@ const ShiftsModule = (() => {
                 <h3 style="margin-bottom:var(--space-4);">⏹️ ${I18n.t('shift_end')}</h3>
 
                 <div class="form-group">
-                    <label class="form-label">${I18n.t('shift_odometer_end')} (${Units.distanceLabel()})</label>
-                    <input type="number" class="form-input" id="shiftOdometerEnd"
-                        placeholder="${I18n.t('shift_odometer_end')}" inputmode="numeric">
+                    <label class="form-label">${I18n.t('shift_odometer_end')} (${Units.distanceLabel()}) — Inicial: ${_formatKmAR(shift.startOdometer)} km</label>
+                    <input type="text" class="form-input" id="shiftOdometerEnd"
+                        placeholder="Ej: ${_formatKmAR((Number(shift.startOdometer) || 0) + 120)}" inputmode="numeric"
+                        oninput="ShiftsModule.onEndShiftInputChange(${Number(shift.startOdometer) || 0})">
+                    <div id="shiftEndKmPreview" style="display:none; margin-top:6px; font-size:0.82rem; color:#38bdf8; font-weight:700;"></div>
+                    <div id="shiftEndOdoErrorBox" style="display:none; margin-top:8px; padding:10px 12px; border-radius:8px; background:rgba(239,68,68,0.14); border:1.5px solid #ef4444; color:#fecaca; font-size:0.84rem; font-weight:700; line-height:1.4;"></div>
                 </div>
 
                 ${Components.renderPhotoCapture('shiftOdoEnd', I18n.t('shift_odometer_photo'))}
 
                 <div class="form-group">
-                    <label class="form-label">${I18n.t('shift_earnings')} (${I18n.t('unit_currency')})</label>
-                    <input type="number" class="form-input" id="shiftEarnings"
-                        placeholder="0.00" step="0.01" inputmode="decimal">
+                    <label class="form-label">${I18n.t('shift_earnings')} (${I18n.t('unit_currency')} — Mínimo $1.000 sin abreviar)</label>
+                    <input type="text" class="form-input" id="shiftEarnings"
+                        placeholder="Ej: 60000" inputmode="numeric"
+                        oninput="ShiftsModule.onEndShiftInputChange(${Number(shift.startOdometer) || 0})">
+                    <div id="shiftEarningsPreview" style="display:none; margin-top:6px; font-size:0.86rem; font-weight:800;"></div>
+                    <div id="shiftEndEarningsErrorBox" style="display:none; margin-top:8px; padding:10px 12px; border-radius:8px; background:rgba(239,68,68,0.14); border:1.5px solid #ef4444; color:#fecaca; font-size:0.84rem; font-weight:700; line-height:1.4;"></div>
                 </div>
 
                 ${Components.renderPhotoCapture('shiftEarningsPhoto', I18n.t('shift_earnings_photo'))}
@@ -739,12 +998,13 @@ const ShiftsModule = (() => {
         }
 
         const vehicleId = document.getElementById('shiftVehicle')?.value;
-        const odoStart = parseFloat(document.getElementById('shiftOdometerStart')?.value);
+        const rawOdoStart = document.getElementById('shiftOdometerStart')?.value;
+        const odoStart = _parseOdometerValue(rawOdoStart);
         const photoRaw = Components.getPhotoData('shiftOdoStart');
-        const photo = photoRaw ? await StorageUtil.compressImage(photoRaw, 1024, 1024, 0.7) : null;
 
-        if (!vehicleId || vehicleId === '' || !odoStart) {
-            Components.showToast(I18n.t('error') + ': ' + I18n.t('required'), 'danger');
+        if (!vehicleId || vehicleId === '' || isNaN(odoStart) || odoStart <= 0) {
+            onStartShiftInputChange();
+            Components.showToast('Revisar datos de kilometraje: seleccioná el vehículo e ingresá un odómetro inicial válido.', 'danger');
             restoreBtn();
             return;
         }
@@ -813,9 +1073,46 @@ const ShiftsModule = (() => {
 
         const odometerKm = Units.toKm(odoStart);
 
-        // Resolver nombre del vehículo para persistir en el turno
+        // Resolver nombre y último odómetro válido del vehículo
         const vehicleData = await DB.get('vehicles', vehicleId);
         const vehicleName = vehicleData ? `${vehicleData.name} — ${vehicleData.plate}` : '';
+        const completedShiftsList = await DB.getRecentCompletedShifts(60).catch(() => []);
+        const lastVehicleOdometer = _getVehicleLastOdometer(vehicleData, completedShiftsList);
+        _vehicleLastOdoMap[String(vehicleId)] = lastVehicleOdometer;
+
+        // Validación estricta local contra último odómetro del vehículo (Paridad Web + Android)
+        const startCheck = _validateStartShiftData({ odometerKm, lastOdometer: lastVehicleOdometer });
+        if (!startCheck.ok) {
+            const errBox = document.getElementById('shiftStartErrorBox');
+            if (errBox) {
+                errBox.textContent = '🚫 ' + startCheck.error;
+                errBox.style.display = 'block';
+            }
+            Components.showToast(startCheck.error, 'danger');
+            restoreBtn();
+            return;
+        }
+
+        // Validación autoritativa en backend cuando hay conectividad
+        const serverCheck = await _validateShiftOnServer({
+            mode: 'start',
+            startOdometer: odometerKm,
+            lastVehicleOdometer,
+            isAdmin: (typeof Auth !== 'undefined' && Auth.isOwner()) ? true : false
+        });
+        if (serverCheck && serverCheck.data && serverCheck.data.ok === false) {
+            const errMsg = serverCheck.data.error || startCheck.error || 'Revisar datos de kilometraje.';
+            const errBox = document.getElementById('shiftStartErrorBox');
+            if (errBox) {
+                errBox.textContent = '🚫 ' + errMsg;
+                errBox.style.display = 'block';
+            }
+            Components.showToast(errMsg, 'danger');
+            restoreBtn();
+            return;
+        }
+
+        const photo = photoRaw ? await StorageUtil.compressImage(photoRaw, 1024, 1024, 0.7) : null;
 
         // --- "Luz de Check Engine": envolver la escritura en try/catch ---
         try {
@@ -1009,16 +1306,15 @@ const ShiftsModule = (() => {
             return;
         }
 
-        const odoEnd = parseFloat(document.getElementById('shiftOdometerEnd')?.value);
-        const earnings = parseFloat(document.getElementById('shiftEarnings')?.value) || 0;
+        const rawOdoEnd = document.getElementById('shiftOdometerEnd')?.value;
+        const odoEnd = _parseOdometerValue(rawOdoEnd);
+        const earningsRaw = document.getElementById('shiftEarnings')?.value;
         const odoEndRaw = Components.getPhotoData('shiftOdoEnd');
         const earningsPhotoRaw = Components.getPhotoData('shiftEarningsPhoto');
 
-        const odoPhoto = odoEndRaw ? await StorageUtil.compressImage(odoEndRaw, 1024, 1024, 0.7) : null;
-        const earningsPhoto = earningsPhotoRaw ? await StorageUtil.compressImage(earningsPhotoRaw, 1024, 1024, 0.7) : null;
-
-        if (!odoEnd) {
-            Components.showToast(I18n.t('error') + ': ' + I18n.t('required'), 'danger');
+        if (isNaN(odoEnd) || odoEnd <= 0) {
+            onEndShiftInputChange();
+            Components.showToast('Revisar datos de kilometraje: ingresá el odómetro final.', 'danger');
             restoreBtn();
             return;
         }
@@ -1029,21 +1325,69 @@ const ShiftsModule = (() => {
             return;
         }
 
-        // Validar que KM final >= KM inicial
         const odometerKm = Units.toKm(odoEnd);
-        if (odometerKm < shift.startOdometer) {
-            Components.showToast(I18n.t('km_error_lower'), 'danger');
+        const vehicle = await DB.get('vehicles', shift.vehicleId);
+
+        // Validación estricta de kilometraje (<= inicial o > 400 km) y monto mínimo ($1.000 ARS)
+        const endCheck = _validateEndShiftData({
+            startOdometer: shift.startOdometer,
+            endOdometer: odometerKm,
+            earningsRaw
+        });
+        if (!endCheck.ok) {
+            onEndShiftInputChange();
+            const odoErrEl = document.getElementById('shiftEndOdoErrorBox');
+            const earnErrEl = document.getElementById('shiftEndEarningsErrorBox');
+            if (endCheck.field === 'earnings' && earnErrEl) {
+                earnErrEl.textContent = '🚫 ' + endCheck.error;
+                earnErrEl.style.display = 'block';
+            } else if (odoErrEl) {
+                odoErrEl.textContent = '🚫 ' + endCheck.error;
+                odoErrEl.style.display = 'block';
+            }
+            Components.showToast(endCheck.error, 'danger');
             restoreBtn();
             return;
         }
 
-        // Validar contra odómetro actual del vehículo
-        const vehicle = await DB.get('vehicles', shift.vehicleId);
         if (vehicle && vehicle.currentOdometer && odometerKm < vehicle.currentOdometer) {
-            Components.showToast(I18n.t('km_error_lower'), 'danger');
+            const msg = `Revisar datos de kilometraje: el odómetro final no puede ser menor al último registro del vehículo (${_formatKmAR(vehicle.currentOdometer)} km).`;
+            const odoErrEl = document.getElementById('shiftEndOdoErrorBox');
+            if (odoErrEl) {
+                odoErrEl.textContent = '🚫 ' + msg;
+                odoErrEl.style.display = 'block';
+            }
+            Components.showToast(msg, 'danger');
             restoreBtn();
             return;
         }
+
+        const serverEndCheck = await _validateShiftOnServer({
+            mode: 'end',
+            startOdometer: shift.startOdometer,
+            endOdometer: odometerKm,
+            earnings: endCheck.earnings,
+            isAdmin: (typeof Auth !== 'undefined' && Auth.isOwner()) ? true : false
+        });
+        if (serverEndCheck && serverEndCheck.data && serverEndCheck.data.ok === false) {
+            const errMsg = serverEndCheck.data.error || 'Revisar los datos ingresados para cerrar el turno.';
+            const odoErrEl = document.getElementById('shiftEndOdoErrorBox');
+            const earnErrEl = document.getElementById('shiftEndEarningsErrorBox');
+            if (serverEndCheck.data.field === 'earnings' && earnErrEl) {
+                earnErrEl.textContent = '🚫 ' + errMsg;
+                earnErrEl.style.display = 'block';
+            } else if (odoErrEl) {
+                odoErrEl.textContent = '🚫 ' + errMsg;
+                odoErrEl.style.display = 'block';
+            }
+            Components.showToast(errMsg, 'danger');
+            restoreBtn();
+            return;
+        }
+
+        const earnings = endCheck.earnings;
+        const odoPhoto = odoEndRaw ? await StorageUtil.compressImage(odoEndRaw, 1024, 1024, 0.7) : null;
+        const earningsPhoto = earningsPhotoRaw ? await StorageUtil.compressImage(earningsPhotoRaw, 1024, 1024, 0.7) : null;
 
         // --- "Luz de Check Engine": envolver finalizazión en try/catch ---
         try {
@@ -1363,8 +1707,10 @@ const ShiftsModule = (() => {
             </div>
             <div class="form-group">
                 <label class="form-label">${I18n.t('shift_earnings')}</label>
-                <input type="number" id="editShiftEarnings" class="form-input" value="${earningsStr}" step="0.1" style="background:#ffffff !important; color:#000000 !important; font-size:20px !important; font-weight:900 !important; border:2px solid #000000 !important;">
+                <input type="text" inputmode="decimal" id="editShiftEarnings" class="form-input" value="${earningsStr}" oninput="ShiftsModule.validateEditKm()" style="background:#ffffff !important; color:#000000 !important; font-size:20px !important; font-weight:900 !important; border:2px solid #000000 !important;">
+                <div id="editShiftEarningsPreview" style="margin-top:6px; font-size:13px; font-weight:700; color:#34d399;"></div>
             </div>
+            <div id="editShiftWarnings" style="display:none; color:#f59e0b; font-size:13px; font-weight:700; margin:6px 0 12px; padding:10px 12px; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.45); border-radius:8px; line-height:1.45;"></div>
         `;
 
         const footerHTML = `
@@ -1374,20 +1720,30 @@ const ShiftsModule = (() => {
 
         Components.showModal('✏️ Editar Turno', bodyHTML, footerHTML);
 
-        // Validar KM al abrir
+        // Validar KM y advertencias de Admin al abrir
         setTimeout(() => ShiftsModule.validateEditKm(), 100);
     }
 
-    // --- Validación de KM en tiempo real en el editor ---
+    // --- Validación de KM en tiempo real en el editor (solo Admin puede guardar con advertencia) ---
     function validateEditKm() {
-        const odoStart = parseFloat(document.getElementById('editShiftOdoStart')?.value);
-        const odoEnd = parseFloat(document.getElementById('editShiftOdoEnd')?.value);
+        const odoStart = _parseOdometerValue(document.getElementById('editShiftOdoStart')?.value);
+        const odoEnd = _parseOdometerValue(document.getElementById('editShiftOdoEnd')?.value);
+        const rawEarnings = document.getElementById('editShiftEarnings')?.value;
+        const parsedEarnings = _parseEarningsARS(rawEarnings);
         const errorEl = document.getElementById('editKmError');
+        const warnEl = document.getElementById('editShiftWarnings');
+        const earnPreviewEl = document.getElementById('editShiftEarningsPreview');
         const saveBtn = document.getElementById('editShiftSaveBtn');
         const odoEndInput = document.getElementById('editShiftOdoEnd');
 
+        if (earnPreviewEl) {
+            earnPreviewEl.textContent = (!isNaN(parsedEarnings) && parsedEarnings >= 0)
+                ? `💵 Monto a registrar: ${_formatMoneyAR(parsedEarnings)}`
+                : '';
+        }
+
         if (!isNaN(odoStart) && !isNaN(odoEnd) && odoEnd < odoStart) {
-            // Mostrar error y bloquear
+            // Mostrar error y bloquear si KM Final < KM Inicial
             if (errorEl) errorEl.style.display = 'block';
             if (odoEndInput) odoEndInput.classList.add('km-error');
             if (saveBtn) {
@@ -1396,13 +1752,30 @@ const ShiftsModule = (() => {
                 saveBtn.style.pointerEvents = 'none';
             }
         } else {
-            // Limpiar error
+            // Limpiar error bloqueante
             if (errorEl) errorEl.style.display = 'none';
             if (odoEndInput) odoEndInput.classList.remove('km-error');
             if (saveBtn) {
                 saveBtn.disabled = false;
                 saveBtn.style.opacity = '1';
                 saveBtn.style.pointerEvents = 'auto';
+            }
+        }
+
+        if (warnEl) {
+            const warnings = [];
+            if (!isNaN(odoStart) && !isNaN(odoEnd) && odoEnd >= odoStart && (odoEnd - odoStart) > MAX_SHIFT_KM) {
+                warnings.push(`⚠️ Advertencia: el kilometraje recorrido (${_formatKmAR(odoEnd - odoStart)} km) supera el límite habitual de ${MAX_SHIFT_KM} km por turno.`);
+            }
+            if (rawEarnings !== undefined && String(rawEarnings).trim() !== '' && !isNaN(parsedEarnings) && parsedEarnings < MIN_SHIFT_EARNINGS) {
+                warnings.push(`⚠️ Advertencia: el monto ingresado (${_formatMoneyAR(parsedEarnings)}) es menor a $${_formatKmAR(MIN_SHIFT_EARNINGS)}.`);
+            }
+            if (warnings.length > 0) {
+                warnEl.innerHTML = warnings.join('<br>') + '<br><span style="font-weight:500; opacity:0.9;">Solo el Administrador puede guardar correcciones históricas fuera de rango.</span>';
+                warnEl.style.display = 'block';
+            } else {
+                warnEl.innerHTML = '';
+                warnEl.style.display = 'none';
             }
         }
     }
@@ -1412,11 +1785,11 @@ const ShiftsModule = (() => {
         const shift = await DB.get('shifts', id);
         if (!shift) return;
 
-        const odoStart = parseFloat(document.getElementById('editShiftOdoStart').value);
-        const odoEnd = parseFloat(document.getElementById('editShiftOdoEnd').value);
+        const odoStart = _parseOdometerValue(document.getElementById('editShiftOdoStart').value);
+        const odoEnd = _parseOdometerValue(document.getElementById('editShiftOdoEnd').value);
         const startTime = document.getElementById('editShiftStartTime').value;
         const endTime = document.getElementById('editShiftEndTime').value;
-        const earnings = parseFloat(document.getElementById('editShiftEarnings').value);
+        const earnings = _parseEarningsARS(document.getElementById('editShiftEarnings').value);
         const driverName = document.getElementById('editShiftDriverName')?.value.trim();
 
         // Validar que KM final >= KM inicial
@@ -1429,7 +1802,7 @@ const ShiftsModule = (() => {
         if (!isNaN(odoEnd)) shift.endOdometer = odoEnd;
         if (startTime) shift.startTime = new Date(startTime).toISOString();
         if (endTime) shift.endTime = new Date(endTime).toISOString();
-        if (!isNaN(earnings)) shift.earnings = earnings;
+        if (!isNaN(earnings) && earnings >= 0) shift.earnings = earnings;
 
         // Guardar nombre del conductor — SIEMPRE usar displayName de Firebase Auth
         const authUser = typeof firebase !== 'undefined' && firebase.auth && firebase.auth().currentUser;
@@ -1566,7 +1939,17 @@ const ShiftsModule = (() => {
 
     return {
         render, startShift, endShift, selectShiftType, deleteShift, editShift, saveEditShift, previewPhoto, validateEditKm,
+        onStartShiftInputChange, onEndShiftInputChange,
         getActiveShiftData: () => ({ shiftId: _activeShiftId, vehicleId: _activeVehicleId, vehicleName: _activeVehicleName }),
-        checkActiveShift, hydrateActiveShift, extendActiveShift, dismissBatteryBanner
+        checkActiveShift, hydrateActiveShift, extendActiveShift, dismissBatteryBanner,
+        _debug: {
+            validateStartShiftData: _validateStartShiftData,
+            validateEndShiftData: _validateEndShiftData,
+            parseOdometerValue: _parseOdometerValue,
+            parseEarningsARS: _parseEarningsARS,
+            getVehicleLastOdometer: _getVehicleLastOdometer,
+            formatKmAR: _formatKmAR,
+            formatMoneyAR: _formatMoneyAR
+        }
     };
 })();
