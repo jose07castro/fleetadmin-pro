@@ -2797,7 +2797,8 @@ div[class*="gm-err"] {
     bottom: 100%;
     margin-bottom: 2px;
     left: 50%;
-    transform: translateX(-50%);
+    transform: translate(calc(-50% + var(--label-dx, 0px)), var(--label-dy, 0px));
+    transition: transform 0.25s ease-out;
     pointer-events: none;
     background: rgba(15, 23, 42, 0.2);
     color: #e2e8f0;
@@ -2813,6 +2814,12 @@ div[class*="gm-err"] {
     display: flex;
     flex-direction: column;
     align-items: center;
+}
+
+.radar-car-label.label-offset-active {
+    background: rgba(15, 23, 42, 0.96);
+    border-width: 1.5px;
+    box-shadow: 0 6px 14px rgba(0,0,0,0.78);
 }
 
 .radar-car-speed {

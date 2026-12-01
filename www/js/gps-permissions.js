@@ -1054,7 +1054,7 @@ window.sendLocationToServer = async function(lat, lng, heading, speed, battery, 
 
     // Incluir versión en cada ping de GPS para que nunca aparezca "Sin versión"
     // Si hay NativeServiceBridge (APK nativo), usar su versión real; si no, usar la versión PWA
-    let appVersion = 'v1.2.44'; // fallback PWA
+    let appVersion = (typeof window !== 'undefined' && window.APP_VERSION) ? ('v' + window.APP_VERSION) : 'v1.2.253'; // fallback PWA
     try {
         if (typeof window.NativeServiceBridge !== 'undefined' && window.NativeServiceBridge.getAppVersionName) {
             appVersion = 'v' + window.NativeServiceBridge.getAppVersionName();
@@ -1064,6 +1064,8 @@ window.sendLocationToServer = async function(lat, lng, heading, speed, battery, 
     const inShift = localStorage.getItem('active_shift_state') === 'true';
     const body = {
         driver_id: userId,
+        fleetId: (typeof Auth !== 'undefined' && Auth.getFleetId) ? Auth.getFleetId() : null,
+        shiftId: localStorage.getItem('active_shift_id') || null,
         lat: lat,
         lng: lng,
         heading: heading || 0,
@@ -1086,7 +1088,17 @@ window.sendLocationToServer = async function(lat, lng, heading, speed, battery, 
         if (!response.ok) {
             throw new Error(`HTTP ${response.status}`);
         }
-        return await response.json();
+        const jsonRes = await response.json();
+        if (jsonRes && jsonRes.shiftClosedRemotely === true && inShift) {
+            console.warn('🛑 [GPS] El servidor indicó que el turno ya fue finalizado remotamente; sincronizando estado local a IDLE.');
+            localStorage.removeItem('active_shift_id');
+            localStorage.setItem('active_shift_state', 'false');
+            localStorage.setItem('active_shift_status', 'FINALIZADO_TURNO');
+            if (typeof AndroidServices !== 'undefined' && typeof AndroidServices.setShiftActive === 'function') {
+                try { AndroidServices.setShiftActive(false); } catch (_) {}
+            }
+        }
+        return jsonRes;
     } catch (e) {
         console.error('❌ sendLocationToServer failed, using direct Firebase fallback:', e);
         if (inShift && typeof firebaseDB !== 'undefined') {

@@ -1077,14 +1077,22 @@ const ShiftsModule = (() => {
                 }
             } catch (lsErr) { }
 
-            // Registrar evento formal FINALIZADO_TURNO en Firebase RTDB para que el panel de administración
-            // reconozca el cierre formal y nunca marque DESCONEXION_IRREGULAR tras cerrar turno
+            // Registrar evento formal FINALIZADO_TURNO en Firebase RTDB (en todos los alias u.id / globalId)
+            // para que el panel de administración reconozca el cierre formal y nunca marque DESCONEXION_IRREGULAR
             try {
                 const endedDriverId = shift.driverId || Auth.getUserId();
+                const authUid = typeof Auth !== 'undefined' ? Auth.getUserId() : null;
                 const fleetIdRef = (typeof Auth !== 'undefined' && Auth.getFleetId()) || DB.getFleet();
                 const endNowMs = Date.now();
-                if (typeof firebase !== 'undefined' && firebase.database && endedDriverId) {
-                    await firebase.database().ref(`driver_positions/${endedDriverId}`).update({
+                if (typeof firebase !== 'undefined' && firebase.database && (endedDriverId || authUid)) {
+                    const aliasIds = new Set([endedDriverId, authUid].filter(Boolean).map(String));
+                    try {
+                        const fleetRec = typeof Auth !== 'undefined' && Auth.getFleetUserRecord ? await Auth.getFleetUserRecord() : null;
+                        if (fleetRec && fleetRec.id) aliasIds.add(String(fleetRec.id));
+                        if (fleetRec && fleetRec.globalId) aliasIds.add(String(fleetRec.globalId));
+                    } catch (_) {}
+
+                    const finalPayload = {
                         status: 'FINALIZADO_TURNO',
                         shift_status: 'FINALIZADO_TURNO',
                         shiftId: null,
@@ -1092,12 +1100,25 @@ const ShiftsModule = (() => {
                         last_heartbeat: endNowMs,
                         last_heartbeat_gap: null,
                         updated_at: new Date(endNowMs).toISOString()
-                    });
+                    };
+
+                    await Promise.all(Array.from(aliasIds).map(async (tid) => {
+                        const ref = firebase.database().ref(`driver_positions/${tid}`);
+                        if (tid === String(authUid || endedDriverId)) {
+                            await ref.update(finalPayload).catch(() => {});
+                        } else {
+                            const exSnap = await ref.once('value').catch(() => null);
+                            if (exSnap && exSnap.exists()) {
+                                await ref.update(finalPayload).catch(() => {});
+                            }
+                        }
+                    }));
+
                     if (fleetIdRef) {
                         const cleanFleet = String(fleetIdRef).replace(/^fleets\//, '');
                         await firebase.database().ref(`fleets/${cleanFleet}/driver_status_logs`).push({
                             event: 'FINALIZADO_TURNO',
-                            driverId: endedDriverId,
+                            driverId: authUid || endedDriverId,
                             driverName: shift.driverName || Auth.getUserName() || 'Chofer',
                             shiftId: shift.id,
                             timestamp: endNowMs
@@ -1245,14 +1266,28 @@ const ShiftsModule = (() => {
             if (targetShift && targetShift.status === 'active' && targetShift.driverId && typeof firebase !== 'undefined' && firebase.database) {
                 try {
                     const nowMs = Date.now();
-                    await firebase.database().ref(`driver_positions/${targetShift.driverId}`).update({
+                    const aliasIds = new Set([String(targetShift.driverId)]);
+                    try {
+                        const driverUser = await DB.get('users', targetShift.driverId);
+                        if (driverUser && driverUser.id) aliasIds.add(String(driverUser.id));
+                        if (driverUser && driverUser.globalId) aliasIds.add(String(driverUser.globalId));
+                    } catch (_) {}
+                    const cleanPayload = {
                         status: 'FINALIZADO_TURNO',
                         shift_status: 'FINALIZADO_TURNO',
+                        shiftId: null,
                         gps_status: 'inactive',
                         last_heartbeat: nowMs,
                         last_heartbeat_gap: null,
                         updated_at: new Date(nowMs).toISOString()
-                    });
+                    };
+                    await Promise.all(Array.from(aliasIds).map(async (tid) => {
+                        const ref = firebase.database().ref(`driver_positions/${tid}`);
+                        const snap = await ref.once('value').catch(() => null);
+                        if (snap && snap.exists()) {
+                            await ref.update(cleanPayload).catch(() => {});
+                        }
+                    }));
                 } catch (e) { console.warn('Error limpiando posición de turno eliminado:', e); }
             }
             Components.showToast('Turno eliminado correctamente.', 'success');

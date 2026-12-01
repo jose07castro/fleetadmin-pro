@@ -122,7 +122,7 @@ window.DashboardModule = (() => {
             const annActive = !!annData?.bannerActive;
             const annOwnerText = annOwnerData?.bannerText || '';
             const annOwnerActive = !!annOwnerData?.bannerActive;
-            const currentAppVer = window.APP_VERSION || '1.2.252';
+            const currentAppVer = window.APP_VERSION || '1.2.253';
             const vcMinWeb = vcData?.min_version_web || currentAppVer;
             const vcMinAndroid = vcData?.min_version_android || '1.2.245';
             const vcUpdateMsg = vcData?.update_message || 'Mejoras críticas de rendimiento, rastreo GPS en tiempo real y estabilidad general.';
@@ -296,7 +296,7 @@ window.DashboardModule = (() => {
                                 <div class="form-group" style="margin-bottom:0;">
                                     <label class="form-label">Versión mínima Web / PWA</label>
                                     <div style="display:flex; gap:6px;">
-                                        <input type="text" class="form-input" id="vcMinWeb" value="${vcMinWeb.replace(/"/g, '&quot;')}" placeholder="Ej: 1.2.252" style="font-weight:700;">
+                                        <input type="text" class="form-input" id="vcMinWeb" value="${vcMinWeb.replace(/"/g, '&quot;')}" placeholder="Ej: 1.2.253" style="font-weight:700;">
                                         <button type="button" class="btn btn-sm" style="background:var(--bg-tertiary); border:1px solid var(--border-color);" onclick="DashboardModule.bumpVersionInput('vcMinWeb')" title="Subir versión +1">+1</button>
                                     </div>
                                 </div>
@@ -367,6 +367,11 @@ window.DashboardModule = (() => {
                 <div class="dashboard-section">
                     <div class="dashboard-section-title">📢 Centro de Comunidad Fleet</div>
                     <div class="card" style="padding:var(--space-6);">
+                        ${Auth.isOwner() ? `
+                        <button class="btn btn-block" onclick="Router.navigate('alcoholemia')" style="background:linear-gradient(135deg, rgba(16,185,129,0.16), rgba(6,182,212,0.16)); color:#34d399; font-weight:700; font-size:var(--font-size-base); padding:var(--space-4); margin-bottom:var(--space-3); border:1.5px solid rgba(16,185,129,0.45); display:flex; align-items:center; justify-content:center; gap:8px;">
+                            🧪 Control Preventivo de Alcoholemia (Privado Admin)
+                        </button>
+                        ` : ''}
                         ${Auth.getRole() === 'owner' ? `
                         <button class="btn btn-block" onclick="Router.navigate('community')" style="background:var(--bg-tertiary); color:var(--text-primary); font-weight:600; font-size:var(--font-size-base); padding:var(--space-4); margin-bottom:var(--space-5); border:1px solid var(--border-color);">
                             💬 Abrir Chat Comunidad Dueños
@@ -1294,7 +1299,7 @@ window.DashboardModule = (() => {
         }
         const enabled = !!forceEnabled;
         const minAndroid = (document.getElementById('vcMinAndroid')?.value || '1.2.245').replace(/^v/i, '').trim() || '1.2.245';
-        const minWeb = (document.getElementById('vcMinWeb')?.value || (window.APP_VERSION || '1.2.252')).replace(/^v/i, '').trim();
+        const minWeb = (document.getElementById('vcMinWeb')?.value || (window.APP_VERSION || '1.2.253')).replace(/^v/i, '').trim();
         try {
             if (typeof firebaseDB !== 'undefined') {
                 await firebaseDB.ref('app_config/version_control').update({

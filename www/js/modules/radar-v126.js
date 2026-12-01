@@ -14,7 +14,8 @@ const RadarModule = (() => {
     let _firebaseRef = null;
     let _alertRef = null;
     let _isOpen = false;
-    let _markers = {};       // { driverId: HTMLMapMarker }
+    let _markers = {};       // { canonicalDriverId: HTMLMapMarker }
+    let _markerMetaMap = {}; // { canonicalDriverId: { lat, lng, isMoving, hasShift, speed } }
     let _alertMarkers = {};  // { alertId: {marker, infoWindow} }
     let _trackingInterval = null;
     let _watchId = null;
@@ -22,6 +23,11 @@ const RadarModule = (() => {
     let _mapStyle = localStorage.getItem('radarMapStyle') || 'dark'; // Estilo por defecto
     let _showCameras = localStorage.getItem('radarShowCameras') !== 'off'; // ON por defecto (Fotomultas)
     let _cameraMarkers = [];
+    let _visibilityHandler = null;
+    let _lastReconnectMs = 0;
+    let _isProcessingSnapshot = false;
+    let _queuedPositionsSnapshot = undefined;
+    let _fleetMetaCache = { ts: 0, users: [], vehicles: [], beltByVehicle: {} };
 
     // JSON STYLES PARA GOOGLE MAPS API
     const GOOGLE_MAP_DARK_STYLE = [
@@ -64,8 +70,26 @@ const RadarModule = (() => {
                 // Anclaje explícito al centro geométrico exacto (width/2, height/2)
                 this.anchorX = width / 2;
                 this.anchorY = height / 2;
+                this.pixelOffsetX = 0;
+                this.pixelOffsetY = 0;
+                this.labelDx = 0;
+                this.labelDy = 0;
+                this.baseZIndex = 10;
                 this.div = null;
                 this.isUpdatingPosition = false;
+            }
+            _applyLabelTransformToDom() {
+                if (!this.div) return;
+                const lbl = this.div.querySelector('.radar-car-label');
+                if (lbl) {
+                    lbl.style.setProperty('--label-dx', `${this.labelDx}px`);
+                    lbl.style.setProperty('--label-dy', `${this.labelDy}px`);
+                    if (this.labelDx !== 0 || this.labelDy !== 0) {
+                        lbl.classList.add('label-offset-active');
+                    } else {
+                        lbl.classList.remove('label-offset-active');
+                    }
+                }
             }
             onAdd() {
                 this.div = document.createElement('div');
@@ -74,10 +98,17 @@ const RadarModule = (() => {
                 this.div.style.height = this.height + 'px';
                 this.div.style.boxSizing = 'border-box';
                 this.div.style.cursor = 'pointer';
-                this.div.style.zIndex = '10';
+                this.div.style.zIndex = String(this.baseZIndex);
                 this.div.style.transition = 'none'; // v166: Sin transición por defecto para evitar rezago en drag/zoom
                 this.div.innerHTML = this.html;
-                
+                this._applyLabelTransformToDom();
+
+                this.div.addEventListener('mouseenter', () => {
+                    if (this.div) this.div.style.zIndex = '950';
+                });
+                this.div.addEventListener('mouseleave', () => {
+                    if (this.div) this.div.style.zIndex = String(this.baseZIndex);
+                });
                 if (this.popupHtml) {
                     this.div.addEventListener('click', () => {
                         this.openPopup();
@@ -87,7 +118,8 @@ const RadarModule = (() => {
             }
             draw() {
                 if (!this.div) return;
-                const pos = this.getProjection().fromLatLngToDivPixel(this.latlng);
+                const proj = typeof this.getProjection === 'function' ? this.getProjection() : null;
+                const pos = proj ? proj.fromLatLngToDivPixel(this.latlng) : null;
                 if (pos) {
                     if (_isZooming || !this.isUpdatingPosition) {
                         this.isUpdatingPosition = false;
@@ -95,13 +127,13 @@ const RadarModule = (() => {
                     } else {
                         this.div.style.transition = 'left 2s linear, top 2s linear'; // Solo al cambiar posición de GPS
                     }
-                    this.div.style.left = (pos.x - this.anchorX) + 'px';
-                    this.div.style.top = (pos.y - this.anchorY) + 'px';
+                    this.div.style.left = (pos.x - this.anchorX + this.pixelOffsetX) + 'px';
+                    this.div.style.top = (pos.y - this.anchorY + this.pixelOffsetY) + 'px';
                 }
             }
             onRemove() {
                 if (this.div) {
-                    this.div.parentNode.removeChild(this.div);
+                    if (this.div.parentNode) this.div.parentNode.removeChild(this.div);
                     this.div = null;
                 }
             }
@@ -116,10 +148,29 @@ const RadarModule = (() => {
             }
             setHtml(html) {
                 this.html = html;
-                if (this.div) this.div.innerHTML = html;
+                if (this.div) {
+                    this.div.innerHTML = html;
+                    this._applyLabelTransformToDom();
+                }
             }
             setPopupContent(content) {
                 this.popupHtml = content;
+            }
+            setVisualClusterStyle({ carDx = 0, carDy = 0, labelDx = 0, labelDy = 0, zIndex = 10 } = {}) {
+                const posOffsetChanged = (this.pixelOffsetX !== carDx || this.pixelOffsetY !== carDy);
+                this.pixelOffsetX = carDx;
+                this.pixelOffsetY = carDy;
+                this.labelDx = labelDx;
+                this.labelDy = labelDy;
+                this.baseZIndex = zIndex;
+                if (this.div) {
+                    this.div.style.zIndex = String(zIndex);
+                    this._applyLabelTransformToDom();
+                    if (posOffsetChanged) {
+                        this.isUpdatingPosition = false;
+                        this.draw();
+                    }
+                }
             }
             openPopup() {
                 if (!this.popupHtml) return;
@@ -325,16 +376,30 @@ const RadarModule = (() => {
             _suppressObserver = null;
         }
 
-        // Stop Firebase listener
+        // Stop Firebase listener & resume handler
         _stopFirebaseListener();
         _stopAlertListener();
+        if (_visibilityHandler) {
+            try { document.removeEventListener('visibilitychange', _visibilityHandler); } catch (_) {}
+            try { window.removeEventListener('pageshow', _visibilityHandler); } catch (_) {}
+            _visibilityHandler = null;
+        }
+        if (typeof window !== 'undefined' && window._activeInfoWindow) {
+            try { window._activeInfoWindow.close(); } catch (_) {}
+            window._activeInfoWindow = null;
+        }
 
-        // Destroy map
+        // Destroy all markers cleanly before clearing references
+        Object.keys(_markers).forEach(_removeMarker);
+        _markers = {};
+        _markerMetaMap = {};
+        _lastAllPositions = null;
+        _isProcessingSnapshot = false;
+        _queuedPositionsSnapshot = undefined;
         _clearCameraMarkers();
         if (_map) {
             _map = null;
         }
-        _markers = {};
 
         // Remove container
         const container = document.getElementById('radarFullscreen');
@@ -388,7 +453,7 @@ const RadarModule = (() => {
             fullscreenControl: false
         });
 
-        // Evitar deriva visual de marcadores al cambiar el nivel de zoom
+        // Evitar deriva visual de marcadores al cambiar el nivel de zoom y recalcular colisión de etiquetas
         _map.addListener('zoom_changed', () => {
             _isZooming = true;
             if (_zoomResetTimer) clearTimeout(_zoomResetTimer);
@@ -400,7 +465,10 @@ const RadarModule = (() => {
             Object.values(_markers).forEach(resetMarkerTransition);
             Object.values(_alertMarkers).forEach(resetMarkerTransition);
             (_cameraMarkers || []).forEach(resetMarkerTransition);
-            _zoomResetTimer = setTimeout(() => { _isZooming = false; }, 180);
+            _zoomResetTimer = setTimeout(() => {
+                _isZooming = false;
+                _applyMarkerCollisionOffsets();
+            }, 180);
         });
 
         // Supresión continua de marcas de agua 'For development purposes only' y carteles de error
@@ -556,7 +624,129 @@ const RadarModule = (() => {
         `;
     }
 
-    async function _updateMarker(driverId, data, shift, vehicle) {
+    function _quickDistanceMeters(lat1, lng1, lat2, lng2) {
+        const rad = Math.PI / 180;
+        const dLat = (lat2 - lat1) * rad;
+        const dLng = (lng2 - lng1) * rad;
+        const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+        return 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function _applyMarkerCollisionOffsets() {
+        const ids = Object.keys(_markers).filter(id => _markers[id] && _markerMetaMap[id]);
+        if (ids.length === 0) return;
+
+        // Obtener proyección en píxeles si el overlay ya la tiene disponible
+        const pixCoords = {};
+        for (const id of ids) {
+            const m = _markers[id];
+            try {
+                const proj = typeof m.getProjection === 'function' ? m.getProjection() : null;
+                const p = proj ? proj.fromLatLngToDivPixel(m.getPosition()) : null;
+                if (p && !isNaN(p.x) && !isNaN(p.y)) pixCoords[id] = { x: p.x, y: p.y };
+            } catch (_) {}
+        }
+
+        const areClose = (idA, idB) => {
+            const pA = pixCoords[idA];
+            const pB = pixCoords[idB];
+            if (pA && pB) {
+                const dx = pA.x - pB.x;
+                const dy = pA.y - pB.y;
+                if (Math.hypot(dx, dy) < 68) return true;
+            }
+            const mA = _markerMetaMap[idA];
+            const mB = _markerMetaMap[idB];
+            return _quickDistanceMeters(mA.lat, mA.lng, mB.lat, mB.lng) < 65;
+        };
+
+        // Agrupar componentes conexos (clusters) de vehículos cercanos
+        const visited = new Set();
+        const labelOffsetsTable = [
+            { labelDx: 0, labelDy: -2 },
+            { labelDx: 0, labelDy: 66 },
+            { labelDx: -64, labelDy: -28 },
+            { labelDx: 64, labelDy: -28 }
+        ];
+
+        for (const rootId of ids) {
+            if (visited.has(rootId)) continue;
+            const queue = [rootId];
+            const cluster = [];
+            visited.add(rootId);
+            while (queue.length > 0) {
+                const cur = queue.shift();
+                cluster.push(cur);
+                for (const other of ids) {
+                    if (!visited.has(other) && areClose(cur, other)) {
+                        visited.add(other);
+                        queue.push(other);
+                    }
+                }
+            }
+
+            if (cluster.length === 1) {
+                const id = cluster[0];
+                const meta = _markerMetaMap[id];
+                const z = meta.isMoving ? 40 : (meta.hasShift ? 30 : 20);
+                if (typeof _markers[id].setVisualClusterStyle === 'function') {
+                    _markers[id].setVisualClusterStyle({ carDx: 0, carDy: 0, labelDx: 0, labelDy: 0, zIndex: z });
+                }
+                continue;
+            }
+
+            // Orden determinista: activos en movimiento primero, luego en turno, luego ID
+            cluster.sort((a, b) => {
+                const mA = _markerMetaMap[a];
+                const mB = _markerMetaMap[b];
+                if (mA.isMoving !== mB.isMoving) return mA.isMoving ? -1 : 1;
+                if (mA.hasShift !== mB.hasShift) return mA.hasShift ? -1 : 1;
+                return String(a).localeCompare(String(b));
+            });
+
+            // Comprobar si hay vehículos prácticamente en las mismas coordenadas (< 10m o < 14px)
+            let hasTinyOverlap = false;
+            for (let i = 0; i < cluster.length && !hasTinyOverlap; i++) {
+                for (let j = i + 1; j < cluster.length; j++) {
+                    const mA = _markerMetaMap[cluster[i]];
+                    const mB = _markerMetaMap[cluster[j]];
+                    if (_quickDistanceMeters(mA.lat, mA.lng, mB.lat, mB.lng) < 10) {
+                        hasTinyOverlap = true;
+                        break;
+                    }
+                }
+            }
+
+            cluster.forEach((id, idx) => {
+                const slot = idx < labelOffsetsTable.length
+                    ? labelOffsetsTable[idx]
+                    : {
+                        labelDx: idx % 2 === 0 ? -74 : 74,
+                        labelDy: 34 + Math.floor((idx - labelOffsetsTable.length) / 2) * 32
+                    };
+                let carDx = 0;
+                let carDy = 0;
+                if (hasTinyOverlap) {
+                    const angle = (2 * Math.PI * idx) / cluster.length;
+                    carDx = Math.round(Math.cos(angle) * 10);
+                    carDy = Math.round(Math.sin(angle) * 10);
+                }
+                const zIndex = 100 + idx * 5;
+                if (typeof _markers[id].setVisualClusterStyle === 'function') {
+                    _markers[id].setVisualClusterStyle({
+                        carDx,
+                        carDy,
+                        labelDx: slot.labelDx,
+                        labelDy: slot.labelDy,
+                        zIndex
+                    });
+                }
+            });
+        }
+    }
+
+    function _updateMarker(driverId, data, shift, vehicle, precomputedBelt) {
         if (!_map || !data || !data.lat || !data.lng) return null;
         if (typeof google === 'undefined' || !google.maps) return null;
 
@@ -565,7 +755,7 @@ const RadarModule = (() => {
         const isOwnerOrAdmin = typeof Auth !== 'undefined' && (Auth.getRole() === 'owner' || Auth.getRole() === 'titular');
         if (!isOwnerOrAdmin && !shift) {
             const myId = typeof Auth !== 'undefined' ? (Auth.getUserId() || Auth.getUserName()) : null;
-            if (driverId === myId) {
+            if (driverId === myId || data.userId === myId || data.driverId === myId) {
                 _removeMarker(driverId);
                 return null;
             }
@@ -573,7 +763,7 @@ const RadarModule = (() => {
 
         const lat = parseFloat(data.lat);
         const lng = parseFloat(data.lng);
-        if (isNaN(lat) || isNaN(lng)) return null;
+        if (isNaN(lat) || isNaN(lng) || (lat === 0 && lng === 0)) return null;
 
         const heading = data.heading || 0;
         let speed = Number(data.speed) || 0;
@@ -591,54 +781,58 @@ const RadarModule = (() => {
 
         let rawName = data.driverName || data.name || '';
         if (!rawName || rawName === driverId) {
-            rawName = shift ? (shift.driverName || 'Chofer') : 'Chofer';
+            rawName = shift ? (shift.driverName || 'Chofer') : '';
         }
-        
+        if (!rawName || rawName === 'Usuario Desconocido') {
+            _removeMarker(driverId);
+            return null;
+        }
+
         let firstName = rawName.split(' ')[0];
-        // v116: Evitar mostrar UID largos "chorizos"
         if (firstName.length > 20) firstName = 'Chofer';
 
         const vehicleName = vehicle ? vehicle.name : 'V. no asignado';
         const vehiclePlate = vehicle ? vehicle.plate : 'N/P';
-        
-        // Formato final limpio "Nombre - Patente"
         let displayName = `${firstName} - ${vehiclePlate}`;
 
-        // CRÍTICO: Si el chofer tiene turno activo (shift != null), NUNCA se elimina del mapa.
-        // Se mantiene visible con su última ubicación para que el dueño sepa dónde está el auto.
         const hasActiveShift = !!shift;
+        const rawStatus = data.status || 'active';
+        const isFormalShiftEnd = (rawStatus === 'FINALIZADO_TURNO' || data.shift_status === 'FINALIZADO_TURNO' || rawStatus === 'logout_voluntario');
+        const shiftStartMs = (shift && shift.startTime) ? new Date(shift.startTime).getTime() : 0;
+
+        // Cierre formal o logout voluntario: eliminar marcador inmediatamente para no dejar fantasmas
+        if (isFormalShiftEnd && (!hasActiveShift || (shiftStartMs > 0 && lastHeartbeatMs >= shiftStartMs - 2000))) {
+            _removeMarker(driverId);
+            return null;
+        }
 
         if (!hasActiveShift) {
-            // Choferes sin turno: limpieza de fantasmas antiguos
-            let maxSilenceSecs = 60;
-            if (data.status === 'DESCONEXION_IRREGULAR' || data.status === 'suspicious_disconnect') {
-                maxSilenceSecs = 900; // 15 minutos
-            } else if (data.status === 'logout_voluntario' || data.status === 'FINALIZADO_TURNO') {
-                maxSilenceSecs = 180; // 3 minutos
-            } else if (data.status === 'gps_desactivado') {
-                maxSilenceSecs = 600; // 10 minutos
-            } else if (data.status === 'permissions_disabled') {
-                maxSilenceSecs = 600; // 10 minutos
-            } else if (data.status === 'app_killed') {
-                maxSilenceSecs = 900; // 15 minutos
+            // Choferes sin turno: no conservar fantasmas desconectados ni rojos
+            if (rawStatus === 'DESCONEXION_IRREGULAR' || rawStatus === 'suspicious_disconnect' || data.shift_status === 'IN_PROGRESS') {
+                _removeMarker(driverId);
+                return null;
             }
-
+            const maxSilenceSecs = (rawStatus === 'gps_desactivado' || rawStatus === 'permissions_disabled' || rawStatus === 'app_killed') ? 180 : 60;
             if (timeAgoSecs > maxSilenceSecs) {
                 _removeMarker(driverId);
                 return null;
             }
+        } else if (timeAgoSecs > 14 * 3600) {
+            // Turno abandonado > 14 horas congelado sin señal: limpiar marcador fantasma del mapa en vivo
+            _removeMarker(driverId);
+            return null;
         }
 
         // Si el chofer está enviando GPS o Heartbeat fresco (últimos 95s), está conectado
         const isFresh = timeAgoSecs <= 95;
-        let effectiveStatus = data.status || 'active';
-        const isFormalShiftEnd = (effectiveStatus === 'FINALIZADO_TURNO' || data.shift_status === 'FINALIZADO_TURNO' || effectiveStatus === 'logout_voluntario');
+        let effectiveStatus = rawStatus;
+        const fbWriteKey = data._rawKey || driverId;
 
         // Auto-sanar choferes que volvieron a enviar latidos pero tenían estado de desconexión bloqueado
         if (isFresh && (effectiveStatus === 'DESCONEXION_IRREGULAR' || effectiveStatus === 'suspicious_disconnect' || effectiveStatus === 'gps_desactivado' || effectiveStatus === 'sin_senal')) {
             effectiveStatus = 'active';
             if (typeof firebaseDB !== 'undefined') {
-                firebaseDB.ref(`driver_positions/${driverId}`).update({
+                firebaseDB.ref(`driver_positions/${fbWriteKey}`).update({
                     status: 'active',
                     shift_status: hasActiveShift ? 'IN_PROGRESS' : 'IDLE',
                     last_heartbeat_gap: null
@@ -646,11 +840,11 @@ const RadarModule = (() => {
             }
         }
 
-        // DETECCIÓN DE DESCONEXIÓN IRREGULAR (> 3 minutos = 180s sin latidos y sin evento FINALIZADO_TURNO)
-        if ((hasActiveShift || data.shift_status === 'IN_PROGRESS') && !isFormalShiftEnd && timeAgoSecs > 180) {
+        // DETECCIÓN DE DESCONEXIÓN IRREGULAR (> 3 minutos = 180s sin latidos y con turno REAL activo sin cierre formal)
+        if (hasActiveShift && !isFormalShiftEnd && timeAgoSecs > 180) {
             effectiveStatus = 'DESCONEXION_IRREGULAR';
             if (isOwnerOrAdmin && data.status !== 'DESCONEXION_IRREGULAR' && typeof firebaseDB !== 'undefined') {
-                firebaseDB.ref(`driver_positions/${driverId}`).update({
+                firebaseDB.ref(`driver_positions/${fbWriteKey}`).update({
                     status: 'DESCONEXION_IRREGULAR',
                     shift_status: 'DESCONEXION_IRREGULAR',
                     last_heartbeat_gap: timeAgoSecs * 1000
@@ -673,10 +867,8 @@ const RadarModule = (() => {
         } else if (effectiveStatus === 'gps_desactivado') {
             carMode = 'gps-disabled';
         } else if (timeAgoSecs > 60 && (effectiveStatus === 'permissions_disabled' || data.permissions_ok === false)) {
-            // Solo marcar permissions-disabled si además dejó de enviar GPS fresco
             carMode = 'permissions-disabled';
         } else if (!isFresh && hasActiveShift) {
-            // En turno pero sin señal temporal (entre 95s y 180s)
             carMode = 'offline';
             if (effectiveStatus === 'active') {
                 effectiveStatus = 'offline';
@@ -697,30 +889,30 @@ const RadarModule = (() => {
             statusColor = '#94a3b8';
         } else if (carMode === 'offline' || effectiveStatus === 'sin_senal') {
             statusLabelText = `En turno (Sin señal ${timeAgo})`;
-            statusColor = '#94a3b8'; // Gris o tenue
+            statusColor = '#94a3b8';
         } else if (effectiveStatus === 'logout_voluntario') {
             statusLabelText = 'Desconectado (Sesión Cerrada)';
-            statusColor = '#94a3b8'; // Gris
+            statusColor = '#94a3b8';
         } else if (effectiveStatus === 'app_killed') {
             statusLabelText = '🚨 APP CERRADA MANUALMENTE';
-            statusColor = '#dc2626'; // Rojo intenso
+            statusColor = '#dc2626';
         } else if (effectiveStatus === 'suspicious_disconnect') {
             statusLabelText = `Desconexión Sospechosa (Últ. señal ${timeAgo})`;
-            statusColor = '#ef4444'; // Rojo
+            statusColor = '#ef4444';
         } else if (effectiveStatus === 'gps_desactivado') {
             statusLabelText = 'GPS Desactivado por el Conductor';
-            statusColor = '#f97316'; // Naranja
+            statusColor = '#f97316';
         } else if (carMode === 'permissions-disabled') {
             statusLabelText = 'Permisos de segundo plano / Batería desactivados';
-            statusColor = '#f97316'; // Naranja
+            statusColor = '#f97316';
         } else if (carMode === 'moving') {
-            statusColor = '#22c55e'; // Verde
+            statusColor = '#22c55e';
         }
 
         const batteryText = (data.battery !== undefined && data.battery !== null) ? `${data.battery}%` : 'N/A';
 
         const appVersion = data.appVersion || 'Desconocida';
-        let versionStyle = 'color: #94a3b8;'; // default gray
+        let versionStyle = 'color: #94a3b8;';
         
         if (appVersion !== 'Desconocida') {
             const verClean = appVersion.replace('v', '').trim();
@@ -728,42 +920,29 @@ const RadarModule = (() => {
             const major = parts[0] || 0;
             const minor = parts[1] || 0;
             const patch = parts[2] || 0;
-            
             let isOld = false;
             let isVeryOld = false;
-            
             if (major < 1) {
                 isVeryOld = true;
             } else if (major === 1) {
                 if (minor < 2) {
                     isVeryOld = true;
                 } else if (minor === 2) {
-                    if (patch < 38) {
-                        isOld = true;
-                    }
-                    if (patch < 30) {
-                        isVeryOld = true;
-                    }
+                    if (patch < 38) isOld = true;
+                    if (patch < 30) isVeryOld = true;
                 }
             }
-            
-            if (isVeryOld) {
-                versionStyle = 'color: #ef4444; font-weight: bold;';
-            } else if (isOld) {
-                versionStyle = 'color: #eab308; font-weight: bold;';
-            } else {
-                versionStyle = 'color: #10b981; font-weight: bold;';
-            }
+            if (isVeryOld) versionStyle = 'color: #ef4444; font-weight: bold;';
+            else if (isOld) versionStyle = 'color: #eab308; font-weight: bold;';
+            else versionStyle = 'color: #10b981; font-weight: bold;';
         }
 
         let maintenanceHtml = '';
         if (vehicle && typeof Alerts !== 'undefined' && typeof Units !== 'undefined') {
             try {
-                const belt = await Alerts.getBeltStatus(vehicle);
-                const oil = Alerts.getOilChangeStatus(vehicle);
-                
+                const belt = precomputedBelt || null;
+                const oil = Alerts.getOilChangeStatus ? Alerts.getOilChangeStatus(vehicle) : null;
                 const alerts = [];
-                // Alertas de Mantenimiento (Timing Belt) alert check
                 if (belt && (belt.level === 'danger' || belt.level === 'warning')) {
                     const isDanger = belt.level === 'danger';
                     const label = isDanger ? '🔴 Correa Vencida' : '🟡 Correa Próxima';
@@ -774,7 +953,6 @@ const RadarModule = (() => {
                         </div>
                     `);
                 }
-                // Oil Change alert check
                 if (oil && (oil.level === 'danger' || oil.level === 'warning')) {
                     const isDanger = oil.level === 'danger';
                     const label = isDanger ? '🔴 Aceite Vencido' : '🟡 Aceite Próximo';
@@ -785,7 +963,6 @@ const RadarModule = (() => {
                         </div>
                     `);
                 }
-
                 if (alerts.length > 0) {
                     maintenanceHtml = `
                         <div style="margin-top:10px; padding-top:8px; border-top:1px dashed rgba(0,0,0,0.15);">
@@ -856,31 +1033,36 @@ const RadarModule = (() => {
         `;
 
         const carColor = vehicle ? (vehicle.color || 'gray') : 'gray';
-
         const latlng = new google.maps.LatLng(lat, lng);
         const html = _createCarIcon(heading, displayName, statusClass, carColor, speed, effectiveStatus, driverId);
 
         if (_markers[driverId]) {
-            // Update existing marker
             _markers[driverId].setPosition(latlng);
             _markers[driverId].setHtml(html);
             _markers[driverId].setPopupContent(popupContent);
         } else {
-            // Create new marker (60x60 -> anchor exacto 30, 30)
             const MarkerClass = _getHTMLMapMarkerClass();
             const marker = new MarkerClass(latlng, html, popupContent, 60, 60);
             marker.setMap(_map);
             _markers[driverId] = marker;
         }
+        _markerMetaMap[driverId] = {
+            lat,
+            lng,
+            isMoving: carMode === 'moving',
+            hasShift: hasActiveShift,
+            speed
+        };
 
-        return { isAlive: true, isFresh: isFresh, hasShift: hasActiveShift, effectiveStatus: effectiveStatus }; // Marcador vivo y renderizado
+        return { isAlive: true, isFresh: isFresh, hasShift: hasActiveShift, effectiveStatus: effectiveStatus };
     }
 
     function _removeMarker(driverId) {
         if (_markers[driverId]) {
-            _markers[driverId].setMap(null);
+            try { _markers[driverId].setMap(null); } catch (_) {}
             delete _markers[driverId];
         }
+        delete _markerMetaMap[driverId];
     }
 
     function _timeAgo(date) {
@@ -906,142 +1088,269 @@ const RadarModule = (() => {
         }
     }
 
-    // Reconectar Firebase cuando la app vuelve del background (Android Doze Mode fix)
-    let _visibilityHandler = null;
+    // Reconectar Firebase cuando la app vuelve del background (Android Doze Mode fix) con debounce
     function _setupReconnectOnResume() {
         if (_visibilityHandler) return; // Ya registrado
         _visibilityHandler = () => {
             if (document.visibilityState === 'visible' && _isOpen) {
+                const nowMs = Date.now();
+                if (nowMs - _lastReconnectMs < 5000) return;
+                _lastReconnectMs = nowMs;
                 console.log('[RADAR] App volvió al frente — reconectando Firebase...');
                 _stopFirebaseListener();
                 setTimeout(() => {
+                    if (!_isOpen) return;
                     _startFirebaseListener();
                     _loadTrafficAlerts();
                 }, 500);
             }
         };
         document.addEventListener('visibilitychange', _visibilityHandler);
-        // También en pageshow (iOS Safari / Android WebView)
         window.addEventListener('pageshow', _visibilityHandler);
-        window.addEventListener('focus', _visibilityHandler);
     }
 
     let _lastAllPositions = null;
     let _heartbeatWatchdogTimer = null;
 
-    async function _processPositionsSnapshot(allPositions) {
+    async function _getCachedFleetMetadata(forceRefresh = false) {
+        const now = Date.now();
+        if (!forceRefresh && _fleetMetaCache.users && (now - _fleetMetaCache.ts < 20000)) {
+            return _fleetMetaCache;
+        }
+        const [allUsers, allVehicles] = await Promise.all([
+            typeof DB !== 'undefined' ? DB.getAll('users').catch(() => []) : [],
+            typeof DB !== 'undefined' ? DB.getAll('vehicles').catch(() => []) : []
+        ]);
+        const beltByVehicle = {};
+        if (typeof Alerts !== 'undefined' && typeof Alerts.getBeltStatus === 'function') {
+            await Promise.all((allVehicles || []).map(async (v) => {
+                if (!v || !v.id) return;
+                try {
+                    beltByVehicle[v.id] = await Alerts.getBeltStatus(v);
+                } catch (_) {}
+            }));
+        }
+        _fleetMetaCache = { ts: now, users: allUsers || [], vehicles: allVehicles || [], beltByVehicle };
+        return _fleetMetaCache;
+    }
+
+    async function _runProcessPositionsSnapshot(allPositions) {
         if (!allPositions) {
+            Object.keys(_markers).forEach(_removeMarker);
             _setStatus('idle', 'Sin choferes activos');
             _updateActiveCount(0);
             return;
         }
 
-        // Fetch contextual fleet data
-        const activeShifts = typeof DB !== 'undefined' ? await DB.getActiveShifts() : [];
-        const allVehicles = typeof DB !== 'undefined' ? await DB.getAll('vehicles') : [];
-        
+        // 1. Obtener turnos activos + caché ligero de usuarios, vehículos y alertas
+        const [activeShifts, fleetMeta] = await Promise.all([
+            typeof DB !== 'undefined' ? DB.getActiveShifts().catch(() => []) : [],
+            _getCachedFleetMetadata()
+        ]);
+        if (!_map) return;
+
+        const allUsers = fleetMeta.users || [];
+        const allVehicles = fleetMeta.vehicles || [];
+        const beltByVehicle = fleetMeta.beltByVehicle || {};
+
         const vehiclesMap = {};
-        for (const v of allVehicles) vehiclesMap[v.id] = v;
+        for (const v of allVehicles) {
+            if (v && v.id) vehiclesMap[v.id] = v;
+        }
+
+        // Construir mapa canónico de alias (u.id <-> u.globalId <-> nombre único)
+        const aliasToCanonical = {};
+        const nameCount = {};
+        for (const u of allUsers) {
+            if (!u || !u.name) continue;
+            const norm = String(u.name).trim().toLowerCase();
+            if (norm) nameCount[norm] = (nameCount[norm] || 0) + 1;
+        }
+        for (const u of allUsers) {
+            if (!u) continue;
+            const canonical = String(u.globalId || u.id || '');
+            if (!canonical) continue;
+            if (u.id) aliasToCanonical[String(u.id)] = canonical;
+            if (u.globalId) aliasToCanonical[String(u.globalId)] = canonical;
+            if (u.name) {
+                const norm = String(u.name).trim().toLowerCase();
+                if (norm && nameCount[norm] === 1 && !aliasToCanonical[norm]) {
+                    aliasToCanonical[norm] = canonical;
+                }
+            }
+        }
 
         const driverShiftMap = {};
-        for (const s of activeShifts) {
-            if (s.driverId) driverShiftMap[s.driverId] = s;
-            if (s.driver_id) driverShiftMap[s.driver_id] = s;
-            if (s.userId) driverShiftMap[s.userId] = s;
+        for (const s of (activeShifts || [])) {
+            if (!s) continue;
+            const stMs = s.startTime ? new Date(s.startTime).getTime() : 0;
+            const updMs = s.updatedAt ? new Date(s.updatedAt).getTime() : stMs;
+            const refMs = Math.max(stMs || 0, updMs || 0);
+            if (refMs > 0 && (Date.now() - refMs > 24 * 3600 * 1000)) {
+                continue; // Ignorar turnos fantasmas abandonados > 24h
+            }
+            const rawDid = s.driverId || s.driver_id || s.userId;
+            if (rawDid) {
+                const cId = aliasToCanonical[String(rawDid)] || String(rawDid);
+                driverShiftMap[String(rawDid)] = s;
+                driverShiftMap[cId] = s;
+            }
+            if (s.driverName) {
+                const normSName = String(s.driverName).trim().toLowerCase();
+                const nameCanon = aliasToCanonical[normSName];
+                if (nameCanon && !driverShiftMap[nameCanon]) driverShiftMap[nameCanon] = s;
+            }
         }
 
-        const driverIds = Object.keys(allPositions);
+        const myFleetId = (typeof Auth !== 'undefined' && Auth.getFleetId) ? Auth.getFleetId() : null;
+
+        // 2. Consolidar entradas por chofer canónico (y eliminar duplicados por id/globalId/vehículo)
+        const dedupByCanonical = {};
+        for (const [rawDriverId, rawData] of Object.entries(allPositions)) {
+            if (!rawData || rawDriverId === 'Usuario Desconocido') continue;
+            const lat = parseFloat(rawData.lat);
+            const lng = parseFloat(rawData.lng);
+            if (isNaN(lat) || isNaN(lng) || (lat === 0 && lng === 0)) continue;
+            if (myFleetId && rawData.fleetId && String(rawData.fleetId) !== String(myFleetId)) continue;
+
+            const normName = String(rawData.driverName || rawData.name || '').trim().toLowerCase();
+            const canonicalId =
+                aliasToCanonical[String(rawDriverId)] ||
+                (rawData.globalId && aliasToCanonical[String(rawData.globalId)]) ||
+                (rawData.userId && aliasToCanonical[String(rawData.userId)]) ||
+                (rawData.driverId && aliasToCanonical[String(rawData.driverId)]) ||
+                (normName && aliasToCanonical[normName]) ||
+                String(rawDriverId);
+
+            const updMs = rawData.updated_at ? new Date(rawData.updated_at).getTime() : 0;
+            const hbMs = Math.max(isNaN(updMs) ? 0 : updMs, Number(rawData.last_heartbeat) || 0);
+            const isPrimary = String(rawDriverId) === canonicalId;
+
+            const prev = dedupByCanonical[canonicalId];
+            if (!prev || hbMs > prev.hbMs || (hbMs === prev.hbMs && isPrimary && !prev.isPrimary)) {
+                dedupByCanonical[canonicalId] = {
+                    canonicalId,
+                    rawDriverId,
+                    hbMs,
+                    isPrimary,
+                    data: Object.assign({}, rawData, { _rawKey: rawDriverId })
+                };
+            }
+        }
+
+        // Segunda deduplicación por vehicleId activo (si el mismo vehículo aparece con 2 IDs distintos, conservar el más reciente)
+        const bestByVehicle = {};
+        for (const entry of Object.values(dedupByCanonical)) {
+            const shift = driverShiftMap[entry.canonicalId] || driverShiftMap[entry.rawDriverId];
+            const vid = (shift && shift.vehicleId) || entry.data.vehicleId || null;
+            entry.shift = shift || null;
+            entry.vehicle = (shift && vehiclesMap[shift.vehicleId]) || (vid && vehiclesMap[vid]) || null;
+            if (vid) {
+                const prevVeh = bestByVehicle[vid];
+                if (!prevVeh || entry.hbMs > prevVeh.hbMs) {
+                    if (prevVeh) delete dedupByCanonical[prevVeh.canonicalId];
+                    bestByVehicle[vid] = entry;
+                } else {
+                    delete dedupByCanonical[entry.canonicalId];
+                }
+            }
+        }
+
+        // 3. Actualizar o crear marcadores de forma síncrona (sin awaits dentro del bucle)
         let activeCount = 0;
         let onlineCount = 0;
+        const renderedCanonicalIds = new Set();
 
-        // Update/create markers
-        for (const driverId of driverIds) {
-            const data = allPositions[driverId];
-            if (data && data.lat && data.lng) {
-                const shift = driverShiftMap[driverId];
-                const vehicle = shift ? vehiclesMap[shift.vehicleId] : null;
-                const res = await _updateMarker(driverId, data, shift, vehicle);
-                const resolvedStatus = (res && res.effectiveStatus) || data.status || 'active';
+        for (const [canonicalId, entry] of Object.entries(dedupByCanonical)) {
+            const data = entry.data;
+            const shift = entry.shift;
+            const vehicle = entry.vehicle;
+            const belt = vehicle ? beltByVehicle[vehicle.id] : null;
+            const res = _updateMarker(canonicalId, data, shift, vehicle, belt);
+            const resolvedStatus = (res && res.effectiveStatus) || data.status || 'active';
 
-                if (res && res.isAlive) {
-                    activeCount++;
-                    if (res.isFresh && resolvedStatus !== 'logout_voluntario' && resolvedStatus !== 'FINALIZADO_TURNO' && resolvedStatus !== 'sin_senal' && resolvedStatus !== 'suspicious_disconnect' && resolvedStatus !== 'DESCONEXION_IRREGULAR') {
-                        onlineCount++;
+            if (res && res.isAlive) {
+                renderedCanonicalIds.add(canonicalId);
+                activeCount++;
+                if (res.isFresh && resolvedStatus !== 'logout_voluntario' && resolvedStatus !== 'FINALIZADO_TURNO' && resolvedStatus !== 'sin_senal' && resolvedStatus !== 'suspicious_disconnect' && resolvedStatus !== 'DESCONEXION_IRREGULAR') {
+                    onlineCount++;
+                }
+            }
+
+            // Verificar transiciones de estado para disparar alertas sonoras y visuales
+            if (!window._driverStatusCache) {
+                try {
+                    const saved = sessionStorage.getItem('_driverStatusCache');
+                    window._driverStatusCache = saved ? JSON.parse(saved) : {};
+                } catch (e) { window._driverStatusCache = {}; }
+            }
+            const prevStatus = window._driverStatusCache[canonicalId] || null;
+            const newStatus = resolvedStatus;
+
+            if (newStatus !== prevStatus) {
+                let rawName = data.driverName || (shift ? shift.driverName : null) || 'Chofer';
+                let firstName = rawName.split(' ')[0];
+                if (firstName.length > 20) firstName = 'Chofer';
+                const plateText = vehicle && vehicle.plate ? ` (${vehicle.plate})` : '';
+
+                if (!window._radarWarningCooldowns) window._radarWarningCooldowns = {};
+                const warningCooldownKey = `${canonicalId}_${newStatus}`;
+                const lastWarningTime = window._radarWarningCooldowns[warningCooldownKey] || 0;
+                const nowMs = Date.now();
+
+                if (newStatus === 'DESCONEXION_IRREGULAR' && res && res.isAlive && (nowMs - lastWarningTime > 10 * 60 * 1000)) {
+                    window._radarWarningCooldowns[warningCooldownKey] = nowMs;
+                    if (prevStatus !== null) {
+                        playWarningBeep();
+                        speakRadarAlert(`¡Alerta! Desconexión irregular detectada en el móvil de ${firstName}.`);
                     }
-                }
-
-                // Verificar transiciones de estado para disparar alertas sonoras y visuales
-                if (!window._driverStatusCache) {
-                    try {
-                        const saved = sessionStorage.getItem('_driverStatusCache');
-                        window._driverStatusCache = saved ? JSON.parse(saved) : {};
-                    } catch(e) { window._driverStatusCache = {}; }
-                }
-                const prevStatus = window._driverStatusCache[driverId] || null;
-                const newStatus = resolvedStatus;
-
-                if (newStatus !== prevStatus) {
-                    let rawName = data.driverName || (shift ? shift.driverName : null) || 'Chofer';
-                    let firstName = rawName.split(' ')[0];
-                    if (firstName.length > 20) firstName = 'Chofer';
-                    const plateText = vehicle && vehicle.plate ? ` (${vehicle.plate})` : '';
-
-                    // Cooldown per driver and event type to prevent infinite warning popups
-                    if (!window._radarWarningCooldowns) window._radarWarningCooldowns = {};
-                    const warningCooldownKey = `${driverId}_${newStatus}`;
-                    const lastWarningTime = window._radarWarningCooldowns[warningCooldownKey] || 0;
-                    const nowMs = Date.now();
-
-                    // Para DESCONEXION_IRREGULAR mostrar siempre alerta visual al detectarse (con cooldown de 10 min)
-                    if (newStatus === 'DESCONEXION_IRREGULAR' && (nowMs - lastWarningTime > 10 * 60 * 1000)) {
+                    showRadarWarning(`🚨 DESCONEXIÓN IRREGULAR: ${firstName}${plateText} lleva más de 3 min sin reportar latidos con turno en curso`, 'danger');
+                } else if (prevStatus !== null && (nowMs - lastWarningTime > 10 * 60 * 1000)) {
+                    if (newStatus === 'app_killed') {
                         window._radarWarningCooldowns[warningCooldownKey] = nowMs;
-                        if (prevStatus !== null) {
-                            playWarningBeep();
-                            speakRadarAlert(`¡Alerta! Desconexión irregular detectada en el móvil de ${firstName}.`);
-                        }
-                        showRadarWarning(`🚨 DESCONEXIÓN IRREGULAR: ${firstName}${plateText} lleva más de 3 min sin reportar latidos con turno en curso`, 'danger');
-                    } else if (prevStatus !== null && (nowMs - lastWarningTime > 10 * 60 * 1000)) {
-                        if (newStatus === 'app_killed') {
-                            window._radarWarningCooldowns[warningCooldownKey] = nowMs;
-                            playWarningBeep();
-                            speakRadarAlert(`¡Atención! El conductor ${firstName} cerró la aplicación manualmente.`);
-                            showRadarWarning(`🚨 ${firstName}${plateText} cerró la app manualmente desde el panel de recientes`, 'danger');
-                        } else if (newStatus === 'gps_desactivado') {
-                            window._radarWarningCooldowns[warningCooldownKey] = nowMs;
-                            playWarningBeep();
-                            speakRadarAlert(`¡Alerta! El conductor ${firstName} apagó el GPS de su dispositivo.`);
-                            showRadarWarning(`El conductor ${firstName}${plateText} ha desactivado el GPS de su dispositivo`, 'warning');
-                        } else if (newStatus === 'suspicious_disconnect') {
-                            window._radarWarningCooldowns[warningCooldownKey] = nowMs;
-                            playWarningBeep();
-                            speakRadarAlert(`¡Alerta! Se detectó una desconexión sospechosa de ${firstName}.`);
-                            showRadarWarning(`Desconexión sospechosa detectada para ${firstName}${plateText} (Sin señal)`, 'danger');
-                        } else if (newStatus === 'permissions_disabled') {
-                            window._radarWarningCooldowns[warningCooldownKey] = nowMs;
-                            playWarningBeep();
-                            speakRadarAlert(`¡Alerta! El conductor ${firstName} desactivó los permisos de segundo plano o de batería.`);
-                            showRadarWarning(`Permisos de segundo plano / Batería desactivados en el celular de ${firstName}${plateText}`, 'warning');
-                        } else if (newStatus === 'logout_voluntario') {
-                            window._radarWarningCooldowns[warningCooldownKey] = nowMs;
-                            playWarningBeep();
-                            speakRadarAlert(`El conductor ${firstName} ha cerrado sesión voluntariamente.`);
-                            showRadarWarning(`El conductor ${firstName}${plateText} ha cerrado sesión voluntariamente (Desconectado)`, 'info');
-                        }
+                        playWarningBeep();
+                        speakRadarAlert(`¡Atención! El conductor ${firstName} cerró la aplicación manualmente.`);
+                        showRadarWarning(`🚨 ${firstName}${plateText} cerró la app manualmente desde el panel de recientes`, 'danger');
+                    } else if (newStatus === 'gps_desactivado') {
+                        window._radarWarningCooldowns[warningCooldownKey] = nowMs;
+                        playWarningBeep();
+                        speakRadarAlert(`¡Alerta! El conductor ${firstName} apagó el GPS de su dispositivo.`);
+                        showRadarWarning(`El conductor ${firstName}${plateText} ha desactivado el GPS de su dispositivo`, 'warning');
+                    } else if (newStatus === 'suspicious_disconnect' && res && res.isAlive) {
+                        window._radarWarningCooldowns[warningCooldownKey] = nowMs;
+                        playWarningBeep();
+                        speakRadarAlert(`¡Alerta! Se detectó una desconexión sospechosa de ${firstName}.`);
+                        showRadarWarning(`Desconexión sospechosa detectada para ${firstName}${plateText} (Sin señal)`, 'danger');
+                    } else if (newStatus === 'permissions_disabled' && res && res.isAlive) {
+                        window._radarWarningCooldowns[warningCooldownKey] = nowMs;
+                        playWarningBeep();
+                        speakRadarAlert(`¡Alerta! El conductor ${firstName} desactivó los permisos de segundo plano o de batería.`);
+                        showRadarWarning(`Permisos de segundo plano / Batería desactivados en el celular de ${firstName}${plateText}`, 'warning');
+                    } else if (newStatus === 'logout_voluntario') {
+                        window._radarWarningCooldowns[warningCooldownKey] = nowMs;
+                        playWarningBeep();
+                        speakRadarAlert(`El conductor ${firstName} ha cerrado sesión voluntariamente.`);
+                        showRadarWarning(`El conductor ${firstName}${plateText} ha cerrado sesión voluntariamente (Desconectado)`, 'info');
                     }
-                    
-                    window._driverStatusCache[driverId] = newStatus;
-                    try { sessionStorage.setItem('_driverStatusCache', JSON.stringify(window._driverStatusCache)); } catch(e) {}
+                }
+
+                window._driverStatusCache[canonicalId] = newStatus;
+                try { sessionStorage.setItem('_driverStatusCache', JSON.stringify(window._driverStatusCache)); } catch (e) {}
+            }
+        }
+
+        // 4. Remover cualquier marcador que no pertenezca al conjunto vivo renderizado en este ciclo (alias viejos, cerrados, fantasmas)
+        for (const existingId of Object.keys(_markers)) {
+            if (!renderedCanonicalIds.has(existingId)) {
+                _removeMarker(existingId);
+                if (window._driverStatusCache && !dedupByCanonical[existingId]) {
+                    delete window._driverStatusCache[existingId];
                 }
             }
         }
 
-        // Remove markers for drivers that left (solo si no tienen turno activo)
-        for (const existingId of Object.keys(_markers)) {
-            if (!allPositions[existingId] && !driverShiftMap[existingId]) {
-                _removeMarker(existingId);
-                if (window._driverStatusCache) delete window._driverStatusCache[existingId];
-            }
-        }
+        // 5. Aplicar zIndex escalonado y offsets visuales para evitar etiquetas y autos encimados
+        _applyMarkerCollisionOffsets();
 
         _updateActiveCount(activeCount);
         if (onlineCount > 0) {
@@ -1052,9 +1361,26 @@ const RadarModule = (() => {
             _setStatus('idle', 'Sin choferes activos');
         }
 
-        // Auto-fit bounds if markers exist
         if (activeCount > 0 && !_hasUserPanned) {
             _fitBounds();
+        }
+    }
+
+    async function _processPositionsSnapshot(allPositions) {
+        if (_isProcessingSnapshot) {
+            _queuedPositionsSnapshot = allPositions;
+            return;
+        }
+        _isProcessingSnapshot = true;
+        try {
+            let current = allPositions;
+            while (current !== undefined) {
+                await _runProcessPositionsSnapshot(current);
+                current = _queuedPositionsSnapshot;
+                _queuedPositionsSnapshot = undefined;
+            }
+        } finally {
+            _isProcessingSnapshot = false;
         }
     }
 
@@ -2001,6 +2327,12 @@ const RadarModule = (() => {
 
     return {
         renderDashboardButton, open, close, confirmAlert, dismissAlert, toggleVoice, toggleMapStyle, toggleCameras, playAudio, testAlerts, zoomIn, zoomOut, loadTrafficAlerts: _loadTrafficAlerts,
-        processRadarProximityAndSpeed, radarTrackingState, calculateDistanceFromCurrentLocation
+        processRadarProximityAndSpeed, radarTrackingState, calculateDistanceFromCurrentLocation,
+        _debug: {
+            processPositionsSnapshot: _processPositionsSnapshot,
+            getMarkers: () => _markers,
+            getMarkerMeta: () => _markerMetaMap,
+            setTestMap: (m) => { _map = m; _isOpen = !!m; }
+        }
     };
 })();

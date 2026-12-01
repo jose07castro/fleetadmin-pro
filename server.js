@@ -3583,6 +3583,92 @@ Devuelve ÚNICAMENTE un objeto JSON con el siguiente formato, sin ningún format
 // Driver Status Monitoring & Disconnection Alerts
 // ============================================
 
+let _canonicalFleetCache = { ts: 0, data: null };
+async function _getCanonicalFleetContext(db, forceRefresh = false) {
+    const now = Date.now();
+    if (!forceRefresh && _canonicalFleetCache.data && (now - _canonicalFleetCache.ts < 15000)) {
+        return _canonicalFleetCache.data;
+    }
+    const snap = await db.ref('fleets').once('value');
+    const fleets = snap.val() || {};
+    const aliasToIds = {};       // id/globalId -> Set([id, globalId])
+    const idToPrimary = {};      // id/globalId -> globalId || id
+    const idToFleet = {};        // id/globalId -> fleetId
+    const idToName = {};         // id/globalId -> name
+    const activeShiftDrivers = new Set();
+    const activeShiftByDriver = {};
+
+    const registerUserAliases = (fid, uid, u) => {
+        if (!u || typeof u !== 'object') return;
+        const ids = [uid, u.id, u.globalId].filter(Boolean).map(String);
+        if (ids.length === 0) return;
+        const primary = String(u.globalId || u.id || uid);
+        for (const id of ids) {
+            if (!aliasToIds[id]) aliasToIds[id] = new Set();
+            for (const other of ids) aliasToIds[id].add(other);
+            idToPrimary[id] = primary;
+            if (fid && !idToFleet[id]) idToFleet[id] = fid;
+            if (u.name && !idToName[id]) idToName[id] = String(u.name);
+        }
+    };
+
+    for (const [fid, fData] of Object.entries(fleets)) {
+        if (!fData || typeof fData !== 'object') continue;
+        const users = fData.users || {};
+        for (const [uid, u] of Object.entries(users)) {
+            registerUserAliases(fid, uid, u);
+        }
+        const shifts = fData.shifts || {};
+        for (const [sid, s] of Object.entries(shifts)) {
+            if (!s || typeof s !== 'object') continue;
+            if (s.status === 'active' || s.shiftState === 'IN_PROGRESS') {
+                const stMs = s.startTime ? new Date(s.startTime).getTime() : 0;
+                const updMs = s.updatedAt ? new Date(s.updatedAt).getTime() : stMs;
+                const refMs = Math.max(stMs || 0, updMs || 0);
+                // Turnos abandonados > 36h sin actualizaciones no deben seguir forzando estado activo en mapa
+                if (refMs > 0 && (now - refMs > 36 * 3600 * 1000)) {
+                    continue;
+                }
+                const dId = s.driverId ? String(s.driverId) : null;
+                if (dId) {
+                    const aliases = aliasToIds[dId] ? Array.from(aliasToIds[dId]) : [dId];
+                    for (const aliasId of aliases) {
+                        activeShiftDrivers.add(aliasId);
+                        activeShiftByDriver[aliasId] = { fleetId: fid, shiftId: sid, shift: s };
+                    }
+                }
+            }
+        }
+    }
+
+    const data = { fleets, aliasToIds, idToPrimary, idToFleet, idToName, activeShiftDrivers, activeShiftByDriver };
+    _canonicalFleetCache = { ts: now, data };
+    return data;
+}
+
+async function _updateAllDriverPositionAliases(db, driverId, payload, ctx) {
+    const idSet = new Set([String(driverId)]);
+    if (ctx && ctx.aliasToIds && ctx.aliasToIds[driverId]) {
+        for (const a of ctx.aliasToIds[driverId]) idSet.add(a);
+    }
+    const updates = [];
+    for (const targetId of idSet) {
+        if (targetId === String(driverId)) {
+            updates.push(db.ref(`driver_positions/${targetId}`).update(payload));
+        } else {
+            // Solo actualizar alias secundarios si ya existen en driver_positions para no crear fantasmas vacíos
+            updates.push(
+                db.ref(`driver_positions/${targetId}`).once('value').then(snap => {
+                    if (snap.exists()) {
+                        return db.ref(`driver_positions/${targetId}`).update(payload);
+                    }
+                }).catch(() => {})
+            );
+        }
+    }
+    await Promise.all(updates);
+}
+
 // 1. Manual Voluntary Logout
 app.post('/api/auth/logout-voluntario', async (req, res) => {
     try {
@@ -3598,22 +3684,27 @@ app.post('/api/auth/logout-voluntario', async (req, res) => {
         try {
             const db = WhatsappBot.getDb();
             if (db) {
-                let driverName = req.body.driverName;
+                const ctx = await _getCanonicalFleetContext(db).catch(() => null);
+                let driverName = req.body.driverName || (ctx && ctx.idToName[driver_id]);
                 if (!driverName) {
                     const posSnap = await db.ref(`driver_positions/${driver_id}/driverName`).once('value');
                     driverName = posSnap.val() || 'Chofer';
                 }
 
-                // 1. Actualizar estado del chofer en Firebase RTDB
-                await db.ref(`driver_positions/${driver_id}`).update({
+                // 1. Actualizar estado del chofer (y sus alias id/globalId) en Firebase RTDB
+                await _updateAllDriverPositionAliases(db, driver_id, {
                     status: 'logout_voluntario',
+                    shift_status: 'FINALIZADO_TURNO',
+                    shiftId: null,
                     gps_status: 'inactive',
                     last_heartbeat: eventTime,
+                    last_heartbeat_gap: null,
                     updated_at: new Date(eventTime).toISOString()
-                });
+                }, ctx);
+                _canonicalFleetCache.ts = 0;
 
                 // 2. Loguear evento en fleet logs si hay fleetId
-                const fid = fleetId || await WhatsappBot.getFleetId();
+                const fid = fleetId || (ctx && ctx.idToFleet[driver_id]) || await WhatsappBot.getFleetId();
                 if (fid) {
                     await db.ref(`fleets/${fid}/driver_status_logs`).push({
                         event: 'logout_voluntario',
@@ -3661,7 +3752,8 @@ app.post('/api/driver/gps-event', async (req, res) => {
         const eventTime = timestamp || Date.now();
         console.log(`🔌 [GPS EVENT] Driver ${driver_id} reported: ${event}`);
 
-        let driverName = req.body.driverName;
+        const ctx = await _getCanonicalFleetContext(db).catch(() => null);
+        let driverName = req.body.driverName || (ctx && ctx.idToName[driver_id]);
         if (!driverName) {
             const posSnap = await db.ref(`driver_positions/${driver_id}/driverName`).once('value');
             driverName = posSnap.val() || 'Chofer';
@@ -3681,8 +3773,10 @@ app.post('/api/driver/gps-event', async (req, res) => {
             updateData.gps_status = isEnabled ? 'active' : 'disabled';
         } else if (event === 'FINALIZADO_TURNO') {
             updateData.shift_status = 'FINALIZADO_TURNO';
+            updateData.shiftId = null;
             updateData.gps_status = 'inactive';
             updateData.last_heartbeat_gap = null;
+            _canonicalFleetCache.ts = 0;
         }
 
         if (event === 'permissions_disabled' || event === 'permissions_enabled') {
@@ -3692,7 +3786,11 @@ app.post('/api/driver/gps-event', async (req, res) => {
             }
         }
 
-        await db.ref(`driver_positions/${driver_id}`).update(updateData);
+        if (event === 'FINALIZADO_TURNO') {
+            await _updateAllDriverPositionAliases(db, driver_id, updateData, ctx);
+        } else {
+            await db.ref(`driver_positions/${driver_id}`).update(updateData);
+        }
 
         // 2. Log event in fleet logs
         const fid = fleetId || await WhatsappBot.getFleetId();
@@ -3773,6 +3871,22 @@ app.post('/api/driver/location', async (req, res) => {
         }
 
         const eventTime = timestamp ? new Date(timestamp).getTime() : Date.now();
+        let ctx = await _getCanonicalFleetContext(db).catch(() => null);
+        let reqShiftStatus = req.body.shift_status || 'IN_PROGRESS';
+        let shiftClosedRemotely = false;
+
+        if (reqShiftStatus === 'IN_PROGRESS' && ctx && !ctx.activeShiftDrivers.has(String(driver_id))) {
+            // Refrescar caché una vez por si el chofer acaba de iniciar turno hace < 15s
+            ctx = await _getCanonicalFleetContext(db, true).catch(() => ctx);
+            if (!ctx || !ctx.activeShiftDrivers.has(String(driver_id))) {
+                reqShiftStatus = 'IDLE';
+                shiftClosedRemotely = true;
+            }
+        }
+
+        const resolvedFleetId = req.body.fleetId || (ctx && ctx.idToFleet[driver_id]) || null;
+        const resolvedShiftInfo = ctx && ctx.activeShiftByDriver ? ctx.activeShiftByDriver[String(driver_id)] : null;
+
         const updateData = {
             lat: finalLat,
             lng: finalLng,
@@ -3782,16 +3896,21 @@ app.post('/api/driver/location', async (req, res) => {
             heading: heading !== undefined ? parseFloat(heading) : 0,
             speed: speed !== undefined ? parseFloat(speed) : 0,
             battery: battery !== undefined && battery !== null ? parseInt(battery) : null,
-            driverName: driverName || 'Chofer',
+            driverName: driverName || (ctx && ctx.idToName[driver_id]) || 'Chofer',
             updated_at: new Date(eventTime).toISOString(),
             last_heartbeat: eventTime,
             gps_status: 'active',
             _source: source || 'server_api'
         };
 
+        if (resolvedFleetId) {
+            updateData.fleetId = resolvedFleetId;
+        }
+
         // Si el chofer reporta nueva ubicación GPS válida, su estado se reactiva inmediatamente
         updateData.status = 'active';
-        updateData.shift_status = req.body.shift_status || 'IN_PROGRESS';
+        updateData.shift_status = reqShiftStatus;
+        updateData.shiftId = shiftClosedRemotely ? null : (req.body.shiftId || (resolvedShiftInfo && resolvedShiftInfo.shiftId) || null);
         updateData.last_heartbeat_gap = null;
 
         // Escribir appVersion si viene en el payload (PWA o APK vía sendLocationToServer)
@@ -3800,7 +3919,7 @@ app.post('/api/driver/location', async (req, res) => {
         }
 
         await db.ref(`driver_positions/${driver_id}`).update(updateData);
-        res.json({ ok: true, lat: finalLat, lng: finalLng, corrected });
+        res.json({ ok: true, lat: finalLat, lng: finalLng, corrected, shiftClosedRemotely });
 
         // Verificación en segundo plano de posibles infracciones de fotomulta
         if (SpeedInfractions && typeof SpeedInfractions.checkPosition === 'function') {
@@ -4650,6 +4769,217 @@ app.post('/api/arca/send-email', async (req, res) => {
     }
 });
 
+// ============================================
+// Módulo Privado Exclusivo Administrador:
+// Control Preventivo de Alcoholemia
+// Almacenamiento aislado en admin_alcoholemia_records/{fleetId}/{recordId}
+// ============================================
+const ALCOHOLEMIA_KNOWN_OWNER_IDS = new Set([
+    '-On0KIi70SzV5wWql98t',
+    '-OnPdA3C3oquFdRo848P',
+    '-On2AZpey9Ol-UUZprKJ',
+    '-OnPdAAqEynBhS_tCDoI'
+]);
+
+async function _verifyAdminAlcoholemiaAccess(db, fleetId, adminUserId) {
+    const uid = String(adminUserId || '').trim();
+    if (!uid) return { allowed: false, reason: 'Identidad de administrador requerida.' };
+    if (ALCOHOLEMIA_KNOWN_OWNER_IDS.has(uid)) return { allowed: true };
+    if (!db) return { allowed: false, reason: 'Base de datos no disponible.' };
+
+    const checkUserIsAdmin = (u) => {
+        if (!u || typeof u !== 'object') return false;
+        const r = String(u.role || '').toLowerCase();
+        const rolesArr = Array.isArray(u.roles) ? u.roles.map(x => String(x).toLowerCase()) : [];
+        if (r === 'owner' || r === 'titular' || r === 'admin') return true;
+        if (u.isAdmin === true || u.isAdmin === 'true') return true;
+        if (rolesArr.includes('admin') || rolesArr.includes('owner') || rolesArr.includes('titular')) return true;
+        return false;
+    };
+
+    try {
+        const gSnap = await db.ref(`globalUsers/${uid}`).once('value');
+        const gUser = gSnap.val();
+        if (checkUserIsAdmin(gUser)) {
+            if (!gUser.fleetId || !fleetId || String(gUser.fleetId) === String(fleetId)) {
+                return { allowed: true };
+            }
+        }
+        const fId = fleetId || '-OnPd8HaV1VZWBnYQQX7';
+        const fUsersSnap = await db.ref(`fleets/${fId}/users`).once('value');
+        const fUsers = fUsersSnap.val() || {};
+        for (const [k, u] of Object.entries(fUsers)) {
+            if (!u) continue;
+            if (String(k) === uid || String(u.id || '') === uid || String(u.globalId || '') === uid) {
+                if (checkUserIsAdmin(u)) return { allowed: true };
+            }
+        }
+    } catch (e) {
+        console.warn('⚠️ [ALCOHOLEMIA] Error verificando permisos admin:', e.message);
+    }
+    return { allowed: false, reason: 'Acceso denegado: módulo exclusivo para rol Administrador.' };
+}
+
+app.post('/api/admin/alcoholemia/save', async (req, res) => {
+    try {
+        const body = req.body || {};
+        const fleetId = String(body.fleetId || '-OnPd8HaV1VZWBnYQQX7').trim();
+        const adminUserId = String(body.adminUserId || '').trim();
+        const db = WhatsappBot.getDb();
+
+        const authCheck = await _verifyAdminAlcoholemiaAccess(db, fleetId, adminUserId);
+        if (!authCheck.allowed) {
+            return res.status(403).json({ ok: false, error: authCheck.reason });
+        }
+        if (!db) {
+            return res.status(503).json({ ok: false, error: 'Base de datos no disponible' });
+        }
+
+        const driverName = String(body.driverName || '').trim();
+        const driverDni = String(body.driverDni || '').trim();
+        const fleetHolder = String(body.fleetHolder || '').trim();
+        const vehiclePlate = String(body.vehiclePlate || '').trim().toUpperCase();
+        const equipmentModel = String(body.equipmentModel || '').trim();
+        const equipmentCalibrationDate = String(body.equipmentCalibrationDate || '').trim();
+        const consentAccepted = body.consentAccepted === true;
+        const signatureConfirmed = body.signatureConfirmed === true;
+
+        if (!driverName || !driverDni || !fleetHolder || !vehiclePlate || !equipmentModel) {
+            return res.status(400).json({ ok: false, error: 'Faltan campos obligatorios del formulario.' });
+        }
+        if (!consentAccepted) {
+            return res.status(400).json({ ok: false, error: 'Debe aceptarse el consentimiento informado voluntario.' });
+        }
+        if (!signatureConfirmed || (!body.signatureDataUrl && !Array.isArray(body.signatureStrokes))) {
+            return res.status(400).json({ ok: false, error: 'Debe confirmarse la firma electrónica en pantalla.' });
+        }
+        if (body.result1 === undefined || body.result1 === null || body.result1 === '') {
+            return res.status(400).json({ ok: false, error: 'Debe cargarse el resultado de la 1ra medición (g/L).' });
+        }
+
+        const nowMs = Date.now();
+        const recordId = String(body.id || `ALC-${new Date(nowMs).toISOString().slice(0, 10).replace(/-/g, '')}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`);
+        const r1 = parseFloat(body.result1);
+        const hasR2 = body.result2 !== undefined && body.result2 !== null && body.result2 !== '';
+        const r2 = hasR2 ? parseFloat(body.result2) : null;
+        const finalVal = (r2 !== null && !isNaN(r2)) ? r2 : (!isNaN(r1) ? r1 : 0);
+
+        const record = {
+            id: recordId,
+            fleetId,
+            adminUserId,
+            adminName: String(body.adminName || 'Administrador').trim(),
+            driverName,
+            driverDni,
+            fleetHolder,
+            vehiclePlate,
+            equipmentModel,
+            equipmentCalibrationDate,
+            consentAccepted: true,
+            consentText: String(body.consentText || ''),
+            signatureConfirmed: true,
+            signatureDataUrl: typeof body.signatureDataUrl === 'string' ? body.signatureDataUrl : null,
+            signatureStrokes: Array.isArray(body.signatureStrokes) ? body.signatureStrokes : [],
+            signedAtIso: String(body.signedAtIso || new Date(nowMs).toISOString()),
+            signedAtLocal: String(body.signedAtLocal || new Date(nowMs).toLocaleString('es-AR')),
+            gps: (body.gps && typeof body.gps === 'object') ? {
+                lat: body.gps.lat ?? null,
+                lng: body.gps.lng ?? null,
+                accuracy: body.gps.accuracy ?? null,
+                status: body.gps.status || 'unavailable'
+            } : { lat: null, lng: null, accuracy: null, status: 'unavailable' },
+            result1: isNaN(r1) ? 0 : Number(r1.toFixed(2)),
+            result2: (r2 !== null && !isNaN(r2)) ? Number(r2.toFixed(2)) : null,
+            finalResult: Number(finalVal.toFixed(2)),
+            timer15Used: Boolean(body.timer15Used),
+            notes: String(body.notes || '').trim(),
+            devicePhotoDataUrl: typeof body.devicePhotoDataUrl === 'string' ? body.devicePhotoDataUrl : null,
+            createdAtMs: Number(body.createdAtMs || nowMs),
+            updatedAtIso: new Date(nowMs).toISOString()
+        };
+
+        await db.ref(`admin_alcoholemia_records/${fleetId}/${recordId}`).set(record);
+        console.log(`🧪 [ALCOHOLEMIA] Registro privado guardado: ${recordId} | Chofer: ${driverName} | Patente: ${vehiclePlate}`);
+        res.json({ ok: true, record });
+    } catch (e) {
+        console.error('❌ [ALCOHOLEMIA] Error guardando registro:', e.message);
+        res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+app.get('/api/admin/alcoholemia/list', async (req, res) => {
+    try {
+        const fleetId = String(req.query.fleetId || '-OnPd8HaV1VZWBnYQQX7').trim();
+        const adminUserId = String(req.query.adminUserId || '').trim();
+        const db = WhatsappBot.getDb();
+
+        const authCheck = await _verifyAdminAlcoholemiaAccess(db, fleetId, adminUserId);
+        if (!authCheck.allowed) {
+            return res.status(403).json({ ok: false, error: authCheck.reason });
+        }
+        if (!db) {
+            return res.status(503).json({ ok: false, error: 'Base de datos no disponible' });
+        }
+
+        const snap = await db.ref(`admin_alcoholemia_records/${fleetId}`).once('value');
+        const val = snap.val() || {};
+        const records = Object.values(val)
+            .filter(Boolean)
+            .sort((a, b) => (Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0)));
+
+        res.json({ ok: true, records });
+    } catch (e) {
+        console.error('❌ [ALCOHOLEMIA] Error listando registros:', e.message);
+        res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+app.get('/api/admin/alcoholemia/record/:fleetId/:recordId', async (req, res) => {
+    try {
+        const { fleetId, recordId } = req.params;
+        const adminUserId = String(req.query.adminUserId || '').trim();
+        const db = WhatsappBot.getDb();
+
+        const authCheck = await _verifyAdminAlcoholemiaAccess(db, fleetId, adminUserId);
+        if (!authCheck.allowed) {
+            return res.status(403).json({ ok: false, error: authCheck.reason });
+        }
+        if (!db) {
+            return res.status(503).json({ ok: false, error: 'Base de datos no disponible' });
+        }
+
+        const snap = await db.ref(`admin_alcoholemia_records/${fleetId}/${recordId}`).once('value');
+        const rec = snap.val();
+        if (!rec) {
+            return res.status(404).json({ ok: false, error: 'Registro no encontrado.' });
+        }
+        res.json({ ok: true, record: rec });
+    } catch (e) {
+        res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+app.delete('/api/admin/alcoholemia/:fleetId/:recordId', async (req, res) => {
+    try {
+        const { fleetId, recordId } = req.params;
+        const adminUserId = String(req.query.adminUserId || (req.body && req.body.adminUserId) || '').trim();
+        const db = WhatsappBot.getDb();
+
+        const authCheck = await _verifyAdminAlcoholemiaAccess(db, fleetId, adminUserId);
+        if (!authCheck.allowed) {
+            return res.status(403).json({ ok: false, error: authCheck.reason });
+        }
+        if (!db) {
+            return res.status(503).json({ ok: false, error: 'Base de datos no disponible' });
+        }
+
+        await db.ref(`admin_alcoholemia_records/${fleetId}/${recordId}`).remove();
+        res.json({ ok: true, deletedId: recordId });
+    } catch (e) {
+        res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
 app.get('*', (req, res) => {
     res.sendFile(path.join(__dirname, 'index.html'));
 });
@@ -4686,7 +5016,8 @@ app.listen(PORT, '0.0.0.0', () => {
     });
 
     // Iniciar el monitoreo en segundo plano de latidos (heartbeats) de choferes
-    console.log('⏳ Iniciando verificador de latidos de choferes cada 60s...');
+    console.log('⏳ Iniciando verificador de latidos y limpieza de fantasmas cada 60s...');
+    setTimeout(checkActiveDriverHeartbeats, 8000);
     setInterval(checkActiveDriverHeartbeats, 60000);
 
     // Iniciar servicio de monitoreo de fotomultas y exceso de velocidad
@@ -4746,49 +5077,81 @@ app.listen(PORT, '0.0.0.0', () => {
 });
 
 
-// Tarea periódica de verificación de latidos
+// Tarea periódica de verificación de latidos y saneamiento canónico de driver_positions
 async function checkActiveDriverHeartbeats() {
     try {
         const db = WhatsappBot.getDb();
         if (!db) return;
 
-        // Fetch positions and fleets
-        const [positionsSnap, fleetsSnap] = await Promise.all([
+        // Fetch positions and canonical fleet context (fresh)
+        const [positionsSnap, ctx] = await Promise.all([
             db.ref('driver_positions').once('value'),
-            db.ref('fleets').once('value')
+            _getCanonicalFleetContext(db, true)
         ]);
 
         const positions = positionsSnap.val() || {};
-        const fleets = fleetsSnap.val() || {};
-
+        const fleets = (ctx && ctx.fleets) || {};
         const now = Date.now();
+        const MAX_ABANDONED_SHIFT_MS = 24 * 3600 * 1000;
+        const STALE_ANONYMOUS_MS = 24 * 3600 * 1000;
 
+        // 1. Verificar turnos activos con reconciliación canónica u.id <-> u.globalId
         for (const [fleetId, fleetData] of Object.entries(fleets)) {
+            if (!fleetData || typeof fleetData !== 'object') continue;
             const shifts = fleetData.shifts || {};
-            const activeShifts = Object.values(shifts).filter(s => s.status === 'active' || s.shiftState === 'IN_PROGRESS');
+            const activeShifts = Object.values(shifts).filter(s => s && (s.status === 'active' || s.shiftState === 'IN_PROGRESS'));
 
             for (const shift of activeShifts) {
-                const driverId = shift.driverId;
+                const driverId = shift.driverId ? String(shift.driverId) : null;
                 if (!driverId) continue;
 
-                const posData = positions[driverId];
-                if (!posData) continue;
+                const candidateIds = (ctx.aliasToIds && ctx.aliasToIds[driverId])
+                    ? Array.from(ctx.aliasToIds[driverId])
+                    : [driverId];
 
-                // Check heartbeat
-                const lastHeartbeat = posData.last_heartbeat || (posData.updated_at ? new Date(posData.updated_at).getTime() : 0);
-                if (!lastHeartbeat) continue;
+                // Buscar el nodo de posición más fresco entre u.id y u.globalId
+                let bestPosKey = null;
+                let bestPosData = null;
+                let bestHb = -1;
+                for (const cid of candidateIds) {
+                    const p = positions[cid];
+                    if (!p) continue;
+                    const hb = Math.max(Number(p.last_heartbeat) || 0, p.updated_at ? new Date(p.updated_at).getTime() : 0);
+                    if (hb > bestHb) {
+                        bestHb = hb;
+                        bestPosKey = cid;
+                        bestPosData = p;
+                    }
+                }
 
-                const timeDiffMs = now - lastHeartbeat;
+                if (!bestPosData || !bestPosKey || bestHb <= 0) continue;
 
-                // Si hubo cierre formal de turno o logout voluntario, ignorar
-                if (posData.status === 'FINALIZADO_TURNO' || posData.shift_status === 'FINALIZADO_TURNO' || posData.status === 'logout_voluntario') {
+                const timeDiffMs = now - bestHb;
+
+                // Turno abandonado > 24h sin latidos: limpiar posición fantasma del mapa (sin alterar historial en shifts)
+                if (timeDiffMs > MAX_ABANDONED_SHIFT_MS) {
+                    if (bestPosData.status !== 'FINALIZADO_TURNO' || bestPosData.shift_status !== 'FINALIZADO_TURNO') {
+                        console.log(`🧹 [HEARTBEAT] Limpiando marcador congelado >24h de ${bestPosKey} (${bestPosData.driverName || 'Chofer'}).`);
+                        await _updateAllDriverPositionAliases(db, bestPosKey, {
+                            status: 'FINALIZADO_TURNO',
+                            shift_status: 'FINALIZADO_TURNO',
+                            shiftId: null,
+                            gps_status: 'inactive',
+                            last_heartbeat_gap: null
+                        }, ctx);
+                    }
+                    continue;
+                }
+
+                // Si hubo cierre formal de turno o logout voluntario, propagar a todos los alias si algún nodo quedó desincronizado
+                if (bestPosData.status === 'FINALIZADO_TURNO' || bestPosData.shift_status === 'FINALIZADO_TURNO' || bestPosData.status === 'logout_voluntario') {
                     continue;
                 }
 
                 // Si el chofer estaba marcado en desconexión irregular/sospechosa pero volvió a enviar latidos (< 2 min)
-                if ((posData.status === 'DESCONEXION_IRREGULAR' || posData.status === 'suspicious_disconnect' || posData.status === 'gps_desactivado') && timeDiffMs < 2 * 60 * 1000) {
-                    console.log(`✅ [HEARTBEAT] Chofer ${driverId} (${posData.driverName || 'Chofer'}) reconectado. Restaurando estado a 'active' / 'IN_PROGRESS'.`);
-                    await db.ref(`driver_positions/${driverId}`).update({
+                if ((bestPosData.status === 'DESCONEXION_IRREGULAR' || bestPosData.status === 'suspicious_disconnect' || bestPosData.status === 'gps_desactivado') && timeDiffMs < 2 * 60 * 1000) {
+                    console.log(`✅ [HEARTBEAT] Chofer ${bestPosKey} (${bestPosData.driverName || 'Chofer'}) reconectado. Restaurando estado a 'active' / 'IN_PROGRESS'.`);
+                    await db.ref(`driver_positions/${bestPosKey}`).update({
                         status: 'active',
                         shift_status: 'IN_PROGRESS',
                         last_heartbeat_gap: null
@@ -4797,36 +5160,81 @@ async function checkActiveDriverHeartbeats() {
                 }
 
                 // Evitar re-notificar si ya está marcado como DESCONEXION_IRREGULAR o gps_desactivado
-                if (posData.status === 'DESCONEXION_IRREGULAR' || posData.status === 'gps_desactivado') {
+                if (bestPosData.status === 'DESCONEXION_IRREGULAR' || bestPosData.status === 'gps_desactivado') {
                     continue;
                 }
 
                 // Más de 3 minutos (180,000 ms) sin latidos y sin evento FINALIZADO_TURNO → DESCONEXION_IRREGULAR
                 if (timeDiffMs > 3 * 60 * 1000) {
-                    const driverName = posData.driverName || shift.driverName || 'Chofer';
-                    console.log(`🚨 [HEARTBEAT] Driver ${driverId} (${driverName}) sin latidos por ${Math.round(timeDiffMs/1000)}s (>3 min) con turno IN_PROGRESS. Marcando DESCONEXION_IRREGULAR.`);
+                    const driverName = bestPosData.driverName || shift.driverName || 'Chofer';
+                    console.log(`🚨 [HEARTBEAT] Driver ${bestPosKey} (${driverName}) sin latidos por ${Math.round(timeDiffMs/1000)}s (>3 min) con turno IN_PROGRESS. Marcando DESCONEXION_IRREGULAR.`);
                     
-                    // Mark in driver_positions
-                    await db.ref(`driver_positions/${driverId}`).update({
+                    await db.ref(`driver_positions/${bestPosKey}`).update({
                         status: 'DESCONEXION_IRREGULAR',
                         shift_status: 'DESCONEXION_IRREGULAR',
                         last_heartbeat_gap: timeDiffMs
                     });
 
-                    // Log the event under fleet status logs
                     await db.ref(`fleets/${fleetId}/driver_status_logs`).push({
                         event: 'DESCONEXION_IRREGULAR',
-                        driverId: driverId,
+                        driverId: bestPosKey,
                         driverName: driverName,
                         shiftId: shift.id || null,
                         timestamp: now
                     });
 
-                    // Send push notification to admins
                     WhatsappBot.sendPushToAdmins(
                         `🚨 Desconexión Irregular`,
                         `El chofer ${driverName} lleva más de 3 minutos sin reportar latidos con turno activo en curso.`
                     );
+                }
+            }
+        }
+
+        // 2. Limpieza de fantasmas y duplicados sin turno activo en driver_positions
+        for (const [posKey, posData] of Object.entries(positions)) {
+            if (!posData || typeof posData !== 'object') continue;
+            const hb = Math.max(Number(posData.last_heartbeat) || 0, posData.updated_at ? new Date(posData.updated_at).getTime() : 0);
+            const ageMs = hb > 0 ? (now - hb) : Number.MAX_SAFE_INTEGER;
+
+            // Eliminar nodos anónimos corruptos ('Usuario Desconocido' o sin driverName > 24h)
+            if (posKey === 'Usuario Desconocido' || (!posData.driverName && ageMs > STALE_ANONYMOUS_MS)) {
+                console.log(`🗑️ [HEARTBEAT] Eliminando nodo fantasma anónimo en driver_positions: ${posKey}`);
+                await db.ref(`driver_positions/${posKey}`).remove().catch(() => {});
+                continue;
+            }
+
+            // Deduplicar si un usuario tiene nodo viejo (u.id) además de su globalId primario
+            const primaryKey = ctx.idToPrimary && ctx.idToPrimary[posKey];
+            if (primaryKey && primaryKey !== posKey && positions[primaryKey]) {
+                const primaryHb = Math.max(
+                    Number(positions[primaryKey].last_heartbeat) || 0,
+                    positions[primaryKey].updated_at ? new Date(positions[primaryKey].updated_at).getTime() : 0
+                );
+                if (primaryHb >= hb) {
+                    console.log(`🧹 [HEARTBEAT] Depurando nodo alias duplicado ${posKey} (primario ${primaryKey} más reciente).`);
+                    await db.ref(`driver_positions/${posKey}`).remove().catch(() => {});
+                    continue;
+                }
+            }
+
+            // Si NO tiene ningún turno activo (ni por ID ni por alias) pero quedó trabado en rojo o IN_PROGRESS
+            const hasValidActiveShift = ctx.activeShiftDrivers && ctx.activeShiftDrivers.has(String(posKey));
+            if (!hasValidActiveShift && (
+                posData.status === 'DESCONEXION_IRREGULAR' ||
+                posData.shift_status === 'IN_PROGRESS' ||
+                posData.shift_status === 'DESCONEXION_IRREGULAR' ||
+                (posData.status === 'active' && ageMs > 5 * 60 * 1000)
+            )) {
+                if (ageMs > 2 * 60 * 1000) {
+                    console.log(`🧹 [HEARTBEAT] Saneando fantasma sin turno activo ${posKey} (${posData.driverName || 'Chofer'}) -> FINALIZADO_TURNO`);
+                    await db.ref(`driver_positions/${posKey}`).update({
+                        status: 'FINALIZADO_TURNO',
+                        shift_status: 'FINALIZADO_TURNO',
+                        shiftId: null,
+                        gps_status: 'inactive',
+                        last_heartbeat_gap: null
+                    }).catch(() => {});
                 }
             }
         }

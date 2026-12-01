@@ -164,6 +164,12 @@ const GPSModule = (() => {
     let _hasActiveShiftsLoaded = false;
     let _lastPositionsSnapshot = null;
     let _cameraMarkers = [];
+    let _watchId = null;
+    let _cleanMapInterval = null;
+    let _fleetDriverMeta = {};
+    let _fleetCanonicalMap = {}; // alias (id/globalId/uniqueName) -> canonicalKey
+    let _isZooming = false;
+    let _zoomResetTimer = null;
 
     // JSON STYLES PARA GOOGLE MAPS API
     const GOOGLE_MAP_DARK_STYLE = [
@@ -200,7 +206,22 @@ const GPSModule = (() => {
                 // Anclaje explícito al centro geométrico exacto (width/2, height/2)
                 this.anchorX = width / 2;
                 this.anchorY = height / 2;
+                this.pixelOffsetX = 0;
+                this.pixelOffsetY = 0;
+                this.labelDx = 0;
+                this.labelDy = 0;
+                this.baseZIndex = 10;
                 this.div = null;
+            }
+            _applyLabelTransformToDom() {
+                if (!this.div) return;
+                const lbl = this.div.querySelector('.gps-fleet-label');
+                if (lbl) {
+                    lbl.style.transform = `translate(calc(-50% + ${this.labelDx}px), ${this.labelDy}px)`;
+                    if (this.labelDx !== 0 || this.labelDy !== 0) {
+                        lbl.style.boxShadow = '0 6px 14px rgba(0,0,0,0.78)';
+                    }
+                }
             }
             onAdd() {
                 this.div = document.createElement('div');
@@ -209,10 +230,17 @@ const GPSModule = (() => {
                 this.div.style.height = this.height + 'px';
                 this.div.style.boxSizing = 'border-box';
                 this.div.style.cursor = 'pointer';
-                this.div.style.zIndex = '10';
+                this.div.style.zIndex = String(this.baseZIndex);
                 this.div.style.transition = 'none';
                 this.div.innerHTML = this.html;
-                
+                this._applyLabelTransformToDom();
+
+                this.div.addEventListener('mouseenter', () => {
+                    if (this.div) this.div.style.zIndex = '950';
+                });
+                this.div.addEventListener('mouseleave', () => {
+                    if (this.div) this.div.style.zIndex = String(this.baseZIndex);
+                });
                 if (this.popupHtml) {
                     this.div.addEventListener('click', () => {
                         this.openPopup();
@@ -222,15 +250,16 @@ const GPSModule = (() => {
             }
             draw() {
                 if (!this.div) return;
-                const pos = this.getProjection().fromLatLngToDivPixel(this.latlng);
+                const proj = typeof this.getProjection === 'function' ? this.getProjection() : null;
+                const pos = proj ? proj.fromLatLngToDivPixel(this.latlng) : null;
                 if (pos) {
-                    this.div.style.left = (pos.x - this.anchorX) + 'px';
-                    this.div.style.top = (pos.y - this.anchorY) + 'px';
+                    this.div.style.left = (pos.x - this.anchorX + this.pixelOffsetX) + 'px';
+                    this.div.style.top = (pos.y - this.anchorY + this.pixelOffsetY) + 'px';
                 }
             }
             onRemove() {
                 if (this.div) {
-                    this.div.parentNode.removeChild(this.div);
+                    if (this.div.parentNode) this.div.parentNode.removeChild(this.div);
                     this.div = null;
                 }
             }
@@ -240,10 +269,26 @@ const GPSModule = (() => {
             }
             setHtml(html) {
                 this.html = html;
-                if (this.div) this.div.innerHTML = html;
+                if (this.div) {
+                    this.div.innerHTML = html;
+                    this._applyLabelTransformToDom();
+                }
             }
             setPopupContent(content) {
                 this.popupHtml = content;
+            }
+            setVisualClusterStyle({ carDx = 0, carDy = 0, labelDx = 0, labelDy = 0, zIndex = 10 } = {}) {
+                const posOffsetChanged = (this.pixelOffsetX !== carDx || this.pixelOffsetY !== carDy);
+                this.pixelOffsetX = carDx;
+                this.pixelOffsetY = carDy;
+                this.labelDx = labelDx;
+                this.labelDy = labelDy;
+                this.baseZIndex = zIndex;
+                if (this.div) {
+                    this.div.style.zIndex = String(zIndex);
+                    this._applyLabelTransformToDom();
+                    if (posOffsetChanged) this.draw();
+                }
             }
             openPopup() {
                 if (!this.popupHtml) return;
@@ -270,6 +315,9 @@ const GPSModule = (() => {
             setTimeout(() => _initMap(), 200);
             return;
         }
+        // Limpiar estado previo (watchers, intervals, listeners y marcadores huérfanos)
+        cleanup();
+
         const loader = document.getElementById('map-loader');
         
         // Rosario por defecto
@@ -289,6 +337,15 @@ const GPSModule = (() => {
             mapTypeControl: false,
             streetViewControl: false,
             fullscreenControl: false
+        });
+
+        map.addListener('zoom_changed', () => {
+            _isZooming = true;
+            if (_zoomResetTimer) clearTimeout(_zoomResetTimer);
+            _zoomResetTimer = setTimeout(() => {
+                _isZooming = false;
+                _applyFleetCollisionOffsets();
+            }, 180);
         });
 
         if (loader) loader.style.display = 'none';
@@ -316,21 +373,8 @@ const GPSModule = (() => {
             });
         };
         _cleanMap();
-        setInterval(_cleanMap, 500);
-
-        // Limpiar escuchadores previos si existen
-        if (_ownPositionRef) { _ownPositionRef.off(); _ownPositionRef = null; }
-        if (_fleetDriversRef) { _fleetDriversRef.off(); _fleetDriversRef = null; }
-        if (_fleetUsersRef) { _fleetUsersRef.off(); _fleetUsersRef = null; }
-        if (_fleetShiftsRef) { _fleetShiftsRef.off(); _fleetShiftsRef = null; }
-        _activeShiftDrivers = new Set();
-        _activeShiftIds = new Set();
-        _hasActiveShiftsLoaded = false;
-        _lastPositionsSnapshot = null;
-        for (const k in _fleetDriverMarkers) {
-            try { _fleetDriverMarkers[k].setMap(null); } catch (e) {}
-        }
-        _fleetDriverMarkers = {};
+        if (_cleanMapInterval) clearInterval(_cleanMapInterval);
+        _cleanMapInterval = setInterval(_cleanMap, 500);
 
         // 1. Localizar al usuario
         _trackUserLocation();
@@ -430,9 +474,14 @@ const GPSModule = (() => {
             return;
         }
 
+        if (_watchId !== null) {
+            try { navigator.geolocation.clearWatch(_watchId); } catch (_) {}
+            _watchId = null;
+        }
+
         const options = { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 };
 
-        navigator.geolocation.watchPosition(
+        _watchId = navigator.geolocation.watchPosition(
             (pos) => {
                 const { latitude, longitude } = pos.coords;
                 if (badge) {
@@ -626,18 +675,40 @@ const GPSModule = (() => {
         _fleetUsersRef.on('value', (snap) => {
             const users = snap.val() || {};
             _fleetDriverInfo = {};
+            _fleetCanonicalMap = {};
+            const nameCounts = {};
+            for (const uid in users) {
+                const u = users[uid];
+                if (!u || !u.name) continue;
+                const nn = u.name.trim().toLowerCase();
+                if (nn) nameCounts[nn] = (nameCounts[nn] || 0) + 1;
+            }
             for (const uid in users) {
                 const u = users[uid];
                 const isEligible = (typeof Auth !== 'undefined' && typeof Auth.isUserDriverEligible === 'function')
                     ? Auth.isUserDriverEligible(u)
                     : (u && (u.role === 'driver' || u.role === 'conductor'));
                 if (u && isEligible) {
+                    const canon = String(u.globalId || u.id || uid);
                     _fleetDriverInfo[uid] = u;
+                    _fleetCanonicalMap[String(uid)] = canon;
+                    if (u.globalId) {
+                        _fleetDriverInfo[u.globalId] = u;
+                        _fleetCanonicalMap[String(u.globalId)] = canon;
+                    }
+                    if (u.id) {
+                        _fleetDriverInfo[u.id] = u;
+                        _fleetCanonicalMap[String(u.id)] = canon;
+                    }
                     const normName = (u.name || '').trim().toLowerCase();
-                    if (normName) _fleetDriverInfo[normName] = u;
-                    if (u.globalId) _fleetDriverInfo[u.globalId] = u;
-                    if (u.id) _fleetDriverInfo[u.id] = u;
+                    if (normName && nameCounts[normName] === 1) {
+                        _fleetDriverInfo[normName] = u;
+                        _fleetCanonicalMap[normName] = canon;
+                    }
                 }
+            }
+            if (_lastPositionsSnapshot) {
+                _updateFleetDriverMarkers(_lastPositionsSnapshot, fleetId);
             }
         });
 
@@ -647,11 +718,25 @@ const GPSModule = (() => {
             const val = snap.val() || {};
             const nextDrivers = new Set();
             const nextIds = new Set();
+            const nowMs = Date.now();
             for (const [sid, s] of Object.entries(val)) {
                 if (!s || typeof s !== 'object') continue;
+                const stMs = s.startTime ? new Date(s.startTime).getTime() : 0;
+                const updMs = s.updatedAt ? new Date(s.updatedAt).getTime() : stMs;
+                const refMs = Math.max(stMs || 0, updMs || 0);
+                if (refMs > 0 && (nowMs - refMs > 24 * 3600 * 1000)) continue; // Ignorar turnos abandonados >24h
+
                 nextIds.add(sid);
                 if (s.id) nextIds.add(String(s.id));
-                if (s.driverId) nextDrivers.add(String(s.driverId));
+                if (s.driverId) {
+                    const dStr = String(s.driverId);
+                    nextDrivers.add(dStr);
+                    const canon = _fleetCanonicalMap[dStr];
+                    if (canon) nextDrivers.add(canon);
+                    const info = _fleetDriverInfo[dStr];
+                    if (info && info.id) nextDrivers.add(String(info.id));
+                    if (info && info.globalId) nextDrivers.add(String(info.globalId));
+                }
             }
             _activeShiftDrivers = nextDrivers;
             _activeShiftIds = nextIds;
@@ -672,82 +757,233 @@ const GPSModule = (() => {
         });
     }
 
+    function _quickDistanceMetersGPS(lat1, lng1, lat2, lng2) {
+        const rad = Math.PI / 180;
+        const dLat = (lat2 - lat1) * rad;
+        const dLng = (lng2 - lng1) * rad;
+        const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+        return 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function _applyFleetCollisionOffsets() {
+        const keys = Object.keys(_fleetDriverMarkers).filter(k => _fleetDriverMarkers[k] && _fleetDriverMeta[k]);
+        if (keys.length === 0) return;
+
+        const pixCoords = {};
+        for (const k of keys) {
+            const m = _fleetDriverMarkers[k];
+            try {
+                const proj = typeof m.getProjection === 'function' ? m.getProjection() : null;
+                const p = proj ? proj.fromLatLngToDivPixel(m.getPosition()) : null;
+                if (p && !isNaN(p.x) && !isNaN(p.y)) pixCoords[k] = { x: p.x, y: p.y };
+            } catch (_) {}
+        }
+
+        const areClose = (a, b) => {
+            if (pixCoords[a] && pixCoords[b]) {
+                if (Math.hypot(pixCoords[a].x - pixCoords[b].x, pixCoords[a].y - pixCoords[b].y) < 68) return true;
+            }
+            const mA = _fleetDriverMeta[a];
+            const mB = _fleetDriverMeta[b];
+            return _quickDistanceMetersGPS(mA.lat, mA.lng, mB.lat, mB.lng) < 65;
+        };
+
+        const visited = new Set();
+        const labelOffsetsTable = [
+            { labelDx: 0, labelDy: 0 },
+            { labelDx: 0, labelDy: 72 },
+            { labelDx: -64, labelDy: -18 },
+            { labelDx: 64, labelDy: -18 }
+        ];
+
+        for (const root of keys) {
+            if (visited.has(root)) continue;
+            const queue = [root];
+            const cluster = [];
+            visited.add(root);
+            while (queue.length > 0) {
+                const cur = queue.shift();
+                cluster.push(cur);
+                for (const other of keys) {
+                    if (!visited.has(other) && areClose(cur, other)) {
+                        visited.add(other);
+                        queue.push(other);
+                    }
+                }
+            }
+
+            if (cluster.length === 1) {
+                const k = cluster[0];
+                const meta = _fleetDriverMeta[k];
+                const z = meta.isMoving ? 40 : (meta.isInRealShift ? 30 : 20);
+                if (typeof _fleetDriverMarkers[k].setVisualClusterStyle === 'function') {
+                    _fleetDriverMarkers[k].setVisualClusterStyle({ carDx: 0, carDy: 0, labelDx: 0, labelDy: 0, zIndex: z });
+                }
+                continue;
+            }
+
+            cluster.sort((a, b) => {
+                const mA = _fleetDriverMeta[a];
+                const mB = _fleetDriverMeta[b];
+                if (mA.isMoving !== mB.isMoving) return mA.isMoving ? -1 : 1;
+                if (mA.isInRealShift !== mB.isInRealShift) return mA.isInRealShift ? -1 : 1;
+                return String(a).localeCompare(String(b));
+            });
+
+            let hasTinyOverlap = false;
+            for (let i = 0; i < cluster.length && !hasTinyOverlap; i++) {
+                for (let j = i + 1; j < cluster.length; j++) {
+                    const mA = _fleetDriverMeta[cluster[i]];
+                    const mB = _fleetDriverMeta[cluster[j]];
+                    if (_quickDistanceMetersGPS(mA.lat, mA.lng, mB.lat, mB.lng) < 10) {
+                        hasTinyOverlap = true;
+                        break;
+                    }
+                }
+            }
+
+            cluster.forEach((k, idx) => {
+                const slot = idx < labelOffsetsTable.length
+                    ? labelOffsetsTable[idx]
+                    : {
+                        labelDx: idx % 2 === 0 ? -74 : 74,
+                        labelDy: 34 + Math.floor((idx - labelOffsetsTable.length) / 2) * 32
+                    };
+                let carDx = 0;
+                let carDy = 0;
+                if (hasTinyOverlap) {
+                    const angle = (2 * Math.PI * idx) / cluster.length;
+                    carDx = Math.round(Math.cos(angle) * 10);
+                    carDy = Math.round(Math.sin(angle) * 10);
+                }
+                const zIndex = 100 + idx * 5;
+                if (typeof _fleetDriverMarkers[k].setVisualClusterStyle === 'function') {
+                    _fleetDriverMarkers[k].setVisualClusterStyle({
+                        carDx,
+                        carDy,
+                        labelDx: slot.labelDx,
+                        labelDy: slot.labelDy,
+                        zIndex
+                    });
+                }
+            });
+        }
+    }
+
     function _updateFleetDriverMarkers(positions, fleetId) {
         if (!map) return;
         const MarkerClass = _getHTMLMapMarkerClass();
-        const myUserId = typeof Auth !== 'undefined' ? (Auth.getUserId() || '') : '';
+        const myUserId = typeof Auth !== 'undefined' ? String(Auth.getUserId() || '') : '';
         const myName = typeof Auth !== 'undefined' ? (Auth.getUserName() || '').trim().toLowerCase() : '';
+        const myCanonicalKey = _fleetCanonicalMap[myUserId] || _fleetCanonicalMap[myName] || myUserId;
         const now = Date.now();
-        const maxAgeMs = 6 * 60 * 60 * 1000; // 6 horas
         const activeKeys = new Set();
 
-        for (const driverKey in positions) {
-            const data = positions[driverKey];
-            if (!data) continue;
+        // 1. Consolidar entradas por chofer canónico (u.id <-> u.globalId) quedándonos con la señal más reciente
+        const deduped = {};
+        for (const rawKey in positions) {
+            const rawData = positions[rawKey];
+            if (!rawData || rawKey === 'Usuario Desconocido') continue;
 
-            const lat = parseFloat(data.lat);
-            const lng = parseFloat(data.lng);
+            const lat = parseFloat(rawData.lat);
+            const lng = parseFloat(rawData.lng);
             if (isNaN(lat) || isNaN(lng) || (lat === 0 && lng === 0)) continue;
 
-            const driverName = (data.driverName || '').trim();
+            const driverName = (rawData.driverName || '').trim();
             const normName = driverName.toLowerCase();
+            if (driverName === 'Usuario Desconocido') continue;
 
-            // 1. Omitir mi propio usuario (ya se muestra con userMarker en azul)
-            if (driverKey === myUserId || (myName && normName === myName)) {
+            const canonicalKey =
+                _fleetCanonicalMap[String(rawKey)] ||
+                (rawData.globalId && _fleetCanonicalMap[String(rawData.globalId)]) ||
+                (rawData.userId && _fleetCanonicalMap[String(rawData.userId)]) ||
+                (rawData.driverId && _fleetCanonicalMap[String(rawData.driverId)]) ||
+                (normName && _fleetCanonicalMap[normName]) ||
+                String(rawKey);
+
+            // Omitir mi propio usuario (ya se muestra con userMarker en azul)
+            if (rawKey === myUserId || canonicalKey === myCanonicalKey || (myName && normName === myName)) {
                 continue;
             }
 
-            // 2. Comprobar pertenencia a la misma flota
-            const matchesFleet = 
-                (data.fleetId && data.fleetId === fleetId) ||
-                _fleetDriverInfo[driverKey] ||
-                (normName && _fleetDriverInfo[normName]) ||
-                (data.userId && _fleetDriverInfo[data.userId]) ||
-                (data.globalId && _fleetDriverInfo[data.globalId]) ||
-                (data.driverId && _fleetDriverInfo[data.driverId]);
+            // Comprobar pertenencia a la misma flota
+            const matchesFleet =
+                (!rawData.fleetId || rawData.fleetId === fleetId) && (
+                    (rawData.fleetId && rawData.fleetId === fleetId) ||
+                    _fleetDriverInfo[rawKey] ||
+                    _fleetDriverInfo[canonicalKey] ||
+                    (normName && _fleetDriverInfo[normName]) ||
+                    (rawData.userId && _fleetDriverInfo[rawData.userId]) ||
+                    (rawData.globalId && _fleetDriverInfo[rawData.globalId]) ||
+                    (rawData.driverId && _fleetDriverInfo[rawData.driverId])
+                );
 
             if (!matchesFleet) continue;
 
-            // 3. Filtrar logout voluntario / turno finalizado formalmente o desconexión mayor a 6 horas
+            const updMs = rawData.updated_at ? new Date(rawData.updated_at).getTime() : 0;
+            const hbMs = rawData.last_heartbeat ? Number(rawData.last_heartbeat) : 0;
+            const updateTime = Math.max(isNaN(updMs) ? 0 : updMs, isNaN(hbMs) ? 0 : hbMs);
+
+            const prev = deduped[canonicalKey];
+            if (!prev || updateTime > prev.updateTime) {
+                deduped[canonicalKey] = {
+                    canonicalKey,
+                    rawKey,
+                    lat,
+                    lng,
+                    driverName,
+                    updateTime,
+                    data: rawData
+                };
+            }
+        }
+
+        // 2. Filtrar fantasmas, turnos finalizados y renderizar marcadores únicos
+        for (const canonicalKey in deduped) {
+            const entry = deduped[canonicalKey];
+            const data = entry.data;
+            const lat = entry.lat;
+            const lng = entry.lng;
+            const driverName = entry.driverName;
+            const updateTime = entry.updateTime;
+
+            // Cierre formal o logout voluntario: remover inmediatamente
             if (data.status === 'logout_voluntario' || data.status === 'FINALIZADO_TURNO' || data.shift_status === 'FINALIZADO_TURNO') {
-                if (_fleetDriverMarkers[driverKey]) {
-                    _fleetDriverMarkers[driverKey].setMap(null);
-                    delete _fleetDriverMarkers[driverKey];
-                }
                 continue;
             }
 
-            let updateTime = 0;
-            const updMs = data.updated_at ? new Date(data.updated_at).getTime() : 0;
-            const hbMs = data.last_heartbeat ? Number(data.last_heartbeat) : 0;
-            updateTime = Math.max(updMs || 0, hbMs || 0);
-            if (updateTime && (now - updateTime > maxAgeMs)) {
-                if (_fleetDriverMarkers[driverKey]) {
-                    _fleetDriverMarkers[driverKey].setMap(null);
-                    delete _fleetDriverMarkers[driverKey];
-                }
-                continue;
-            }
-
-            const matchesActiveShift = _activeShiftDrivers.has(String(driverKey)) ||
+            const matchesActiveShift = _activeShiftDrivers.has(String(canonicalKey)) ||
+                _activeShiftDrivers.has(String(entry.rawKey)) ||
                 (data.driverId && _activeShiftDrivers.has(String(data.driverId))) ||
                 (data.shiftId && _activeShiftIds.has(String(data.shiftId)));
             const isInRealShift = _hasActiveShiftsLoaded
                 ? matchesActiveShift
                 : (data.shift_status === 'IN_PROGRESS');
 
+            const ageMs = updateTime > 0 ? (now - updateTime) : Number.MAX_SAFE_INTEGER;
+            if (!isInRealShift) {
+                // Sin turno activo: limpiar si quedó en estado rojo/irregular o tiene > 60s sin señal
+                if (data.status === 'DESCONEXION_IRREGULAR' || data.status === 'suspicious_disconnect' || data.shift_status === 'IN_PROGRESS' || ageMs > 60 * 1000) {
+                    continue;
+                }
+            } else if (ageMs > 14 * 60 * 60 * 1000) {
+                // Turno abandonado > 14 horas congelado sin señal
+                continue;
+            }
+
             const isOwnerView = typeof Auth !== 'undefined' && Auth.isOwner();
             const isIrregular = data.status === 'DESCONEXION_IRREGULAR' ||
-                (isInRealShift && data.shift_status === 'IN_PROGRESS' && updateTime > 0 && (now - updateTime > 3 * 60 * 1000));
+                (isInRealShift && data.shift_status === 'IN_PROGRESS' && updateTime > 0 && ageMs > 3 * 60 * 1000);
             if (isOwnerView && isIrregular && data.status !== 'DESCONEXION_IRREGULAR' && typeof firebase !== 'undefined' && firebase.database) {
-                firebase.database().ref(`driver_positions/${driverKey}`).update({
+                firebase.database().ref(`driver_positions/${entry.rawKey}`).update({
                     status: 'DESCONEXION_IRREGULAR',
                     shift_status: 'DESCONEXION_IRREGULAR',
-                    last_heartbeat_gap: now - updateTime
+                    last_heartbeat_gap: ageMs
                 }).catch(() => {});
             }
 
-            activeKeys.add(driverKey);
+            activeKeys.add(canonicalKey);
 
             const latlng = new google.maps.LatLng(lat, lng);
             const heading = data.heading || 0;
@@ -760,7 +996,7 @@ const GPSModule = (() => {
             const firstName = driverName ? driverName.split(' ')[0] : 'Chofer';
             const hours = new Date().getHours();
             const isNight = hours >= 19 || hours < 7;
-            const safeKey = driverKey.replace(/[^a-zA-Z0-9]/g, '_').substring(0, 16);
+            const safeKey = canonicalKey.replace(/[^a-zA-Z0-9]/g, '_').substring(0, 16);
             const borderCol = isIrregular ? 'rgba(239, 68, 68, 0.95)' : (isInRealShift ? 'rgba(16, 185, 129, 0.85)' : 'rgba(56, 189, 248, 0.85)');
             const bgCol = isIrregular ? 'rgba(153, 27, 27, 0.96)' : 'rgba(15, 23, 42, 0.92)';
             const dotCol = isIrregular ? '#ef4444' : (isInRealShift ? '#10b981' : '#38bdf8');
@@ -771,7 +1007,7 @@ const GPSModule = (() => {
             const html = `
                 <div style="position: relative; width: 22px; height: 40px; box-sizing: border-box; cursor: pointer;">
                     <!-- Etiqueta Flotante con Nombre y Velocidad -->
-                    <div style="position: absolute; top: -28px; left: 50%; transform: translateX(-50%); background: ${bgCol}; border: 1.5px solid ${borderCol}; border-radius: 12px; padding: 2px 7px; color: #ffffff; font-size: 10px; font-weight: 700; white-space: nowrap; box-shadow: 0 4px 10px rgba(0,0,0,0.5); pointer-events: none; display: flex; align-items: center; gap: 4px; backdrop-filter: blur(4px); z-index: 20;">
+                    <div class="gps-fleet-label" style="position: absolute; top: -28px; left: 50%; transform: translateX(-50%); background: ${bgCol}; border: 1.5px solid ${borderCol}; border-radius: 12px; padding: 2px 7px; color: #ffffff; font-size: 10px; font-weight: 700; white-space: nowrap; box-shadow: 0 4px 10px rgba(0,0,0,0.5); pointer-events: none; display: flex; align-items: center; gap: 4px; backdrop-filter: blur(4px); z-index: 20; transition: transform 0.25s ease-out;">
                         <span style="display:inline-block; width:6px; height:6px; border-radius:50%; background:${dotCol}; box-shadow: 0 0 6px ${dotCol};"></span>
                         <span>${firstName}</span>
                         <span style="color:${subCol}; font-size:9px; font-weight:700;">${speedText}</span>
@@ -848,23 +1084,33 @@ const GPSModule = (() => {
                 </div>
             `;
 
-            if (!_fleetDriverMarkers[driverKey]) {
-                _fleetDriverMarkers[driverKey] = new MarkerClass(latlng, html, popupHtml, 22, 40);
-                _fleetDriverMarkers[driverKey].setMap(map);
+            if (!_fleetDriverMarkers[canonicalKey]) {
+                _fleetDriverMarkers[canonicalKey] = new MarkerClass(latlng, html, popupHtml, 22, 40);
+                _fleetDriverMarkers[canonicalKey].setMap(map);
             } else {
-                _fleetDriverMarkers[driverKey].setPosition(latlng);
-                _fleetDriverMarkers[driverKey].setHtml(html);
-                _fleetDriverMarkers[driverKey].setPopupContent(popupHtml);
+                _fleetDriverMarkers[canonicalKey].setPosition(latlng);
+                _fleetDriverMarkers[canonicalKey].setHtml(html);
+                _fleetDriverMarkers[canonicalKey].setPopupContent(popupHtml);
+            }
+            _fleetDriverMeta[canonicalKey] = {
+                lat,
+                lng,
+                isMoving: speed > 3 && !isIrregular,
+                isInRealShift
+            };
+        }
+
+        // 3. Remover marcadores de choferes que ya no están activos o fueron depurados
+        for (const existingKey in _fleetDriverMarkers) {
+            if (!activeKeys.has(existingKey)) {
+                try { _fleetDriverMarkers[existingKey].setMap(null); } catch (_) {}
+                delete _fleetDriverMarkers[existingKey];
+                delete _fleetDriverMeta[existingKey];
             }
         }
 
-        // 4. Remover marcadores de choferes que ya no están activos
-        for (const existingKey in _fleetDriverMarkers) {
-            if (!activeKeys.has(existingKey)) {
-                _fleetDriverMarkers[existingKey].setMap(null);
-                delete _fleetDriverMarkers[existingKey];
-            }
-        }
+        // 4. Ajustar zIndex y offsets de etiquetas en vehículos cercanos
+        _applyFleetCollisionOffsets();
     }
 
     function _listenToFirebaseAlerts() {
@@ -1262,21 +1508,63 @@ const GPSModule = (() => {
     }
 
     function cleanup() {
-        if (_ownPositionRef) { _ownPositionRef.off(); _ownPositionRef = null; }
-        if (_fleetDriversRef) { _fleetDriversRef.off(); _fleetDriversRef = null; }
-        if (_fleetUsersRef) { _fleetUsersRef.off(); _fleetUsersRef = null; }
-        if (_fleetShiftsRef) { _fleetShiftsRef.off(); _fleetShiftsRef = null; }
+        if (_watchId !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+            try { navigator.geolocation.clearWatch(_watchId); } catch (_) {}
+            _watchId = null;
+        }
+        if (_cleanMapInterval) {
+            clearInterval(_cleanMapInterval);
+            _cleanMapInterval = null;
+        }
+        if (_zoomResetTimer) {
+            clearTimeout(_zoomResetTimer);
+            _zoomResetTimer = null;
+        }
+        if (_ownPositionRef) { try { _ownPositionRef.off(); } catch (_) {} _ownPositionRef = null; }
+        if (_fleetDriversRef) { try { _fleetDriversRef.off(); } catch (_) {} _fleetDriversRef = null; }
+        if (_fleetUsersRef) { try { _fleetUsersRef.off(); } catch (_) {} _fleetUsersRef = null; }
+        if (_fleetShiftsRef) { try { _fleetShiftsRef.off(); } catch (_) {} _fleetShiftsRef = null; }
+        if (_gpsGlobalAlertsRef) { try { _gpsGlobalAlertsRef.off('value'); } catch (_) {} _gpsGlobalAlertsRef = null; }
+        if (_gpsFleetAlertsRef) { try { _gpsFleetAlertsRef.off('value'); } catch (_) {} _gpsFleetAlertsRef = null; }
         _activeShiftDrivers = new Set();
         _activeShiftIds = new Set();
         _hasActiveShiftsLoaded = false;
+        _hasReceivedFirebasePosition = false;
         _lastPositionsSnapshot = null;
+        _gpsGlobalAlertsCache = {};
+        _gpsFleetAlertsCache = {};
+        _fleetDriverMeta = {};
+        _fleetCanonicalMap = {};
+        if (userMarker) {
+            try { userMarker.setMap(null); } catch (_) {}
+            userMarker = null;
+        }
+        for (const id in markers) {
+            try { markers[id].setMap(null); } catch (_) {}
+        }
+        markers = {};
         for (const k in _fleetDriverMarkers) {
-            try { _fleetDriverMarkers[k].setMap(null); } catch (e) {}
+            try { _fleetDriverMarkers[k].setMap(null); } catch (_) {}
         }
         _fleetDriverMarkers = {};
         _clearCameraMarkers();
+        map = null;
     }
 
-    return { render, saveToken, simulateGPS, toggleMapStyle, playAudio, cleanup };
+    return {
+        render, saveToken, simulateGPS, toggleMapStyle, playAudio, cleanup,
+        _debug: {
+            updateFleetDriverMarkers: _updateFleetDriverMarkers,
+            setTestMap: (m) => { map = m; },
+            setFleetInfo: (info, canon, shiftsLoaded, shiftDrivers) => {
+                _fleetDriverInfo = info || {};
+                _fleetCanonicalMap = canon || {};
+                _hasActiveShiftsLoaded = !!shiftsLoaded;
+                _activeShiftDrivers = shiftDrivers || new Set();
+            },
+            getFleetMarkers: () => _fleetDriverMarkers,
+            getFleetMeta: () => _fleetDriverMeta
+        }
+    };
 })();
 

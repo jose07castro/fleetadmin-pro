@@ -21,7 +21,8 @@ const Router = (() => {
         applicants: 'js/modules/applicants.js',
         balances: 'js/modules/balances.js',
         'vehicle-costs': 'js/modules/vehicle-costs.js',
-        invoicing: 'js/modules/invoicing.js'
+        invoicing: 'js/modules/invoicing.js',
+        alcoholemia: 'js/modules/alcoholemia.js'
     };
 
     // Función auxiliar para importar scripts de forma asíncrona
@@ -32,7 +33,7 @@ const Router = (() => {
                 existingScript.remove(); // Remover el script viejo inyectado para forzar la recarga del archivo actualizado
             }
             const script = document.createElement('script');
-            script.src = `${path}?v=252_${Date.now()}`;
+            script.src = `${path}?v=253_${Date.now()}`;
             script.onload = resolve;
             script.onerror = reject;
             document.body.appendChild(script);
@@ -52,6 +53,7 @@ const Router = (() => {
         balances: async () => { await _loadModuleScript(modulePaths.balances); return BalancesModule.render() },
         'vehicle-costs': async () => { await _loadModuleScript(modulePaths['vehicle-costs']); return VehicleCostsModule.render() },
         invoicing: async () => { await _loadModuleScript(modulePaths.invoicing); return InvoicingModule.render() },
+        alcoholemia: async () => { await _loadModuleScript(modulePaths.alcoholemia); return AlcoholemiaModule.render() },
         'complete-profile': async () => { await _loadModuleScript(modulePaths.settings); return SettingsModule.renderCompleteProfile() },
         apply: async () => { await _loadModuleScript(modulePaths.applicants); return ApplicantsModule.renderApply() },
         applicants: async () => { await _loadModuleScript(modulePaths.applicants); return ApplicantsModule.renderAdmin() },
@@ -111,6 +113,11 @@ const Router = (() => {
         if (currentRoute === 'gps' && route !== 'gps') {
             if (typeof GPSModule !== 'undefined' && typeof GPSModule.cleanup === 'function') {
                 GPSModule.cleanup();
+            }
+        }
+        if (currentRoute === 'alcoholemia' && route !== 'alcoholemia') {
+            if (typeof AlcoholemiaModule !== 'undefined' && typeof AlcoholemiaModule.cleanup === 'function') {
+                AlcoholemiaModule.cleanup();
             }
         }
 
