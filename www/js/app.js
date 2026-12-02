@@ -256,7 +256,7 @@ if (window.location.hostname === 'localhost' ||
    ============================================ */
 
 const App = (() => {
-    const LOCAL_APP_VERSION = '1.2.254';
+    const LOCAL_APP_VERSION = '1.2.255';
     window.APP_VERSION = LOCAL_APP_VERSION;
 
     let _lastResumeTime = 0; // Top-level App IIFE
@@ -1177,6 +1177,11 @@ const App = (() => {
                 }
 
                 console.log(`🔄 Sync: ${store} actualizado (${items.length} items)`);
+
+                // Mantener odómetro de vehículos sincronizado en tiempo real en el selector del Modo Chofer
+                if (store === 'vehicles' && Array.isArray(items) && typeof ShiftsModule !== 'undefined' && typeof ShiftsModule.syncVehicleOdometersInDom === 'function') {
+                    ShiftsModule.syncVehicleOdometersInDom(items);
+                }
 
                 // Sincronizar turno activo/GPS si cambian los turnos
                 if (store === 'shifts' && typeof Auth !== 'undefined' && (Auth.isDriver() || (typeof Auth.hasDriverCapability === 'function' && Auth.hasDriverCapability()))) {

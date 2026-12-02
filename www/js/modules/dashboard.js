@@ -122,7 +122,7 @@ window.DashboardModule = (() => {
             const annActive = !!annData?.bannerActive;
             const annOwnerText = annOwnerData?.bannerText || '';
             const annOwnerActive = !!annOwnerData?.bannerActive;
-            const currentAppVer = window.APP_VERSION || '1.2.254';
+            const currentAppVer = window.APP_VERSION || '1.2.255';
             const vcMinWeb = vcData?.min_version_web || currentAppVer;
             const vcMinAndroid = vcData?.min_version_android || '1.2.245';
             const vcUpdateMsg = vcData?.update_message || 'Mejoras críticas de rendimiento, rastreo GPS en tiempo real y estabilidad general.';
@@ -296,7 +296,7 @@ window.DashboardModule = (() => {
                                 <div class="form-group" style="margin-bottom:0;">
                                     <label class="form-label">Versión mínima Web / PWA</label>
                                     <div style="display:flex; gap:6px;">
-                                        <input type="text" class="form-input" id="vcMinWeb" value="${vcMinWeb.replace(/"/g, '&quot;')}" placeholder="Ej: 1.2.254" style="font-weight:700;">
+                                        <input type="text" class="form-input" id="vcMinWeb" value="${vcMinWeb.replace(/"/g, '&quot;')}" placeholder="Ej: 1.2.255" style="font-weight:700;">
                                         <button type="button" class="btn btn-sm" style="background:var(--bg-tertiary); border:1px solid var(--border-color);" onclick="DashboardModule.bumpVersionInput('vcMinWeb')" title="Subir versión +1">+1</button>
                                     </div>
                                 </div>
@@ -1299,7 +1299,7 @@ window.DashboardModule = (() => {
         }
         const enabled = !!forceEnabled;
         const minAndroid = (document.getElementById('vcMinAndroid')?.value || '1.2.245').replace(/^v/i, '').trim() || '1.2.245';
-        const minWeb = (document.getElementById('vcMinWeb')?.value || (window.APP_VERSION || '1.2.254')).replace(/^v/i, '').trim();
+        const minWeb = (document.getElementById('vcMinWeb')?.value || (window.APP_VERSION || '1.2.255')).replace(/^v/i, '').trim();
         try {
             if (typeof firebaseDB !== 'undefined') {
                 await firebaseDB.ref('app_config/version_control').update({

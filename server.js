@@ -1951,7 +1951,7 @@ app.post('/api/bot/restart-driver-apps', async (req, res) => {
             clearCache: true,
             forceUpdateCheck: true,
             force_update: vcVal.force_update === true,
-            min_version_web: vcVal.min_version_web || '1.2.254',
+            min_version_web: vcVal.min_version_web || '1.2.255',
             min_version_android: vcVal.min_version_android || '1.2.245',
             android_update_url: vcVal.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app',
             update_message: vcVal.update_message || 'Actualización obligatoria enviada por el Administrador.',
@@ -5131,6 +5131,47 @@ app.delete('/api/admin/alcoholemia/:fleetId/:recordId', async (req, res) => {
 const MAX_SHIFT_KM = 400;
 const MIN_SHIFT_EARNINGS = 1000;
 
+function _getShiftChronoMs(shift) {
+    if (!shift || typeof shift !== 'object') return 0;
+    const endMs = shift.endTime ? Date.parse(shift.endTime) : NaN;
+    if (!isNaN(endMs) && endMs > 0) return endMs;
+    const startMs = shift.startTime ? Date.parse(shift.startTime) : NaN;
+    if (!isNaN(startMs) && startMs > 0) return startMs;
+    const updMs = (shift.updatedAt || shift.createdAt) ? Date.parse(shift.updatedAt || shift.createdAt) : NaN;
+    return (!isNaN(updMs) && updMs > 0) ? updMs : 0;
+}
+
+function _getLatestCompletedShiftForVehicle(vehicleId, shiftsList) {
+    const vid = vehicleId ? String(vehicleId) : '';
+    if (!vid || !Array.isArray(shiftsList)) return null;
+    const closed = [];
+    for (const s of shiftsList) {
+        if (!s || String(s.vehicleId) !== vid) continue;
+        const isClosed = s.status === 'completed' || s.shiftState === 'FINALIZADO_TURNO';
+        const endOdo = Number(s.endOdometer);
+        if (!isClosed || isNaN(endOdo) || endOdo <= 0) continue;
+        closed.push({
+            shift: s,
+            chronoMs: _getShiftChronoMs(s),
+            startMs: s.startTime ? (Date.parse(s.startTime) || 0) : 0,
+            updMs: (s.updatedAt || s.createdAt) ? (Date.parse(s.updatedAt || s.createdAt) || 0) : 0,
+            odometer: endOdo
+        });
+    }
+    if (closed.length === 0) return null;
+    closed.sort((a, b) => {
+        if (b.chronoMs !== a.chronoMs) return b.chronoMs - a.chronoMs;
+        if (b.startMs !== a.startMs) return b.startMs - a.startMs;
+        return b.updMs - a.updMs;
+    });
+    const best = closed[0];
+    return {
+        odometer: best.odometer,
+        shiftId: best.shift.id || null,
+        endTime: best.shift.endTime || best.shift.startTime || null
+    };
+}
+
 function validateShiftBusinessRules({ mode, startOdometer, endOdometer, lastVehicleOdometer, earnings, isAdmin }) {
     const formatKmAR = (n) => Math.round(Number(n) || 0).toLocaleString('es-AR');
 
@@ -5183,10 +5224,66 @@ function validateShiftBusinessRules({ mode, startOdometer, endOdometer, lastVehi
     return { ok: false, error: 'Modo de validación inválido' };
 }
 
+app.post('/api/vehicles/recalculate-odometer', async (req, res) => {
+    try {
+        const body = req.body || {};
+        const fleetId = String(body.fleetId || '-OnPd8HaV1VZWBnYQQX7').trim().replace(/^fleets\//, '');
+        const vehicleId = body.vehicleId ? String(body.vehicleId).trim() : '';
+        if (!vehicleId) {
+            return res.status(400).json({ ok: false, error: 'vehicleId requerido' });
+        }
+        const db = WhatsappBot.getDb();
+        if (!db) {
+            return res.status(503).json({ ok: false, error: 'Base de datos no disponible' });
+        }
+
+        const [vehSnap, shiftsSnap] = await Promise.all([
+            db.ref(`fleets/${fleetId}/vehicles/${vehicleId}`).once('value'),
+            db.ref(`fleets/${fleetId}/shifts`).once('value')
+        ]);
+        const veh = vehSnap.val();
+        if (!veh) {
+            return res.status(404).json({ ok: false, error: 'Vehículo no encontrado' });
+        }
+
+        const shiftsVal = shiftsSnap.val() || {};
+        const shiftsList = Object.entries(shiftsVal)
+            .filter(([, s]) => s && typeof s === 'object')
+            .map(([key, s]) => ({ ...s, id: s.id || key }));
+
+        const latest = _getLatestCompletedShiftForVehicle(vehicleId, shiftsList);
+        if (latest && latest.odometer > 0) {
+            const nowIso = new Date().toISOString();
+            await db.ref(`fleets/${fleetId}/vehicles/${vehicleId}`).update({
+                currentOdometer: latest.odometer,
+                updatedAt: nowIso
+            });
+            return res.json({
+                ok: true,
+                vehicleId,
+                currentOdometer: latest.odometer,
+                latestShiftId: latest.shiftId,
+                endTime: latest.endTime,
+                updated: true
+            });
+        }
+
+        return res.json({
+            ok: true,
+            vehicleId,
+            currentOdometer: Number(veh.currentOdometer) || 0,
+            latestShiftId: null,
+            updated: false
+        });
+    } catch (e) {
+        res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
 app.post('/api/shifts/validate', async (req, res) => {
     try {
         const body = req.body || {};
-        const fleetId = String(body.fleetId || '-OnPd8HaV1VZWBnYQQX7').trim();
+        const fleetId = String(body.fleetId || '-OnPd8HaV1VZWBnYQQX7').trim().replace(/^fleets\//, '');
         const mode = String(body.mode || '').trim();
         const vehicleId = body.vehicleId ? String(body.vehicleId).trim() : '';
         const shiftId = body.shiftId ? String(body.shiftId).trim() : '';
@@ -5198,22 +5295,27 @@ app.post('/api/shifts/validate', async (req, res) => {
 
         if (db && vehicleId) {
             try {
-                const [vehSnap, shiftsSnap] = await Promise.all([
-                    db.ref(`fleets/${fleetId}/vehicles/${vehicleId}`).once('value'),
-                    db.ref(`fleets/${fleetId}/shifts`).once('value')
-                ]);
+                const vehSnap = await db.ref(`fleets/${fleetId}/vehicles/${vehicleId}`).once('value');
                 const veh = vehSnap.val();
-                if (veh && Number(veh.currentOdometer) > lastVehicleOdometer) {
-                    lastVehicleOdometer = Number(veh.currentOdometer);
-                }
-                const allShifts = shiftsSnap.val() || {};
-                for (const s of Object.values(allShifts)) {
-                    if (!s || String(s.vehicleId) !== vehicleId) continue;
-                    const cand = Math.max(Number(s.endOdometer) || 0, Number(s.startOdometer) || 0);
-                    if (s.status === 'completed' && cand > lastVehicleOdometer) {
-                        lastVehicleOdometer = cand;
+                const vehOdo = Number(veh && veh.currentOdometer);
+                if (!isNaN(vehOdo) && vehOdo > 0) {
+                    // Fuente única de verdad: el odómetro actual guardado en la ficha del vehículo
+                    lastVehicleOdometer = vehOdo;
+                } else {
+                    const shiftsSnap = await db.ref(`fleets/${fleetId}/shifts`).once('value');
+                    const shiftsVal = shiftsSnap.val() || {};
+                    const shiftsList = Object.entries(shiftsVal)
+                        .filter(([, s]) => s && typeof s === 'object')
+                        .map(([key, s]) => ({ ...s, id: s.id || key }));
+                    const latest = _getLatestCompletedShiftForVehicle(vehicleId, shiftsList);
+                    if (latest && latest.odometer > 0) {
+                        lastVehicleOdometer = latest.odometer;
                     }
-                    if (shiftId && String(s.id || '') === shiftId && Number(s.startOdometer) > 0) {
+                }
+                if (mode === 'end' && shiftId) {
+                    const sSnap = await db.ref(`fleets/${fleetId}/shifts/${shiftId}`).once('value');
+                    const s = sSnap.val();
+                    if (s && Number(s.startOdometer) > 0) {
                         startOdometer = Number(s.startOdometer);
                     }
                 }

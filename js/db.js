@@ -206,6 +206,20 @@ const DB = (() => {
             updatedAt: new Date().toISOString()
         };
         await db.ref(`${fleetPath(storeName)}/${data.id}`).update(updated);
+        try {
+            const cachedItem = { ...updated, id: updated.id || data.id };
+            localStorage.setItem(`${CACHE_PREFIX}${storeName}_${data.id}`, JSON.stringify(cachedItem));
+            const allRaw = localStorage.getItem(`${CACHE_PREFIX}${storeName}_all`);
+            if (allRaw) {
+                const allArr = _safeJsonParse(allRaw, null);
+                if (Array.isArray(allArr)) {
+                    const idx = allArr.findIndex(item => item && String(item.id) === String(data.id));
+                    if (idx >= 0) allArr[idx] = { ...allArr[idx], ...cachedItem };
+                    else allArr.push(cachedItem);
+                    localStorage.setItem(`${CACHE_PREFIX}${storeName}_all`, JSON.stringify(allArr));
+                }
+            }
+        } catch (ce) { /* quota */ }
         return data.id;
     }
 
@@ -276,6 +290,22 @@ const DB = (() => {
             return false;
         }
         await db.ref(`${fleetPath(storeName)}/${id}`).remove();
+        try {
+            localStorage.removeItem(`${CACHE_PREFIX}${storeName}_${id}`);
+            const filterOutId = (key) => {
+                const raw = localStorage.getItem(key);
+                if (!raw) return;
+                const arr = _safeJsonParse(raw, null);
+                if (Array.isArray(arr)) {
+                    localStorage.setItem(key, JSON.stringify(arr.filter(item => item && String(item.id) !== String(id))));
+                }
+            };
+            filterOutId(`${CACHE_PREFIX}${storeName}_all`);
+            if (storeName === 'shifts') {
+                filterOutId(`${CACHE_PREFIX}recent_shifts`);
+                filterOutId(`${CACHE_PREFIX}active_shifts`);
+            }
+        } catch (ce) { /* quota */ }
         return true;
     }
 

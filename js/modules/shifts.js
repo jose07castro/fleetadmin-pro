@@ -67,17 +67,136 @@ const ShiftsModule = (() => {
         return isNaN(n) ? NaN : n;
     }
 
+    function _getShiftChronoMs(shift) {
+        if (!shift || typeof shift !== 'object') return 0;
+        const endMs = shift.endTime ? Date.parse(shift.endTime) : NaN;
+        if (!isNaN(endMs) && endMs > 0) return endMs;
+        const startMs = shift.startTime ? Date.parse(shift.startTime) : NaN;
+        if (!isNaN(startMs) && startMs > 0) return startMs;
+        const updMs = (shift.updatedAt || shift.createdAt) ? Date.parse(shift.updatedAt || shift.createdAt) : NaN;
+        return (!isNaN(updMs) && updMs > 0) ? updMs : 0;
+    }
+
+    function _getLatestCompletedShiftForVehicle(vehicleId, shiftsList) {
+        const vid = vehicleId ? String(vehicleId) : '';
+        if (!vid || !Array.isArray(shiftsList)) return null;
+        const closed = [];
+        for (const s of shiftsList) {
+            if (!s || String(s.vehicleId) !== vid) continue;
+            const isClosed = s.status === 'completed' || s.shiftState === 'FINALIZADO_TURNO';
+            const endOdo = Number(s.endOdometer);
+            if (!isClosed || isNaN(endOdo) || endOdo <= 0) continue;
+            closed.push({
+                shift: s,
+                chronoMs: _getShiftChronoMs(s),
+                startMs: s.startTime ? (Date.parse(s.startTime) || 0) : 0,
+                updMs: (s.updatedAt || s.createdAt) ? (Date.parse(s.updatedAt || s.createdAt) || 0) : 0,
+                odometer: endOdo
+            });
+        }
+        if (closed.length === 0) return null;
+        closed.sort((a, b) => {
+            if (b.chronoMs !== a.chronoMs) return b.chronoMs - a.chronoMs;
+            if (b.startMs !== a.startMs) return b.startMs - a.startMs;
+            return b.updMs - a.updMs;
+        });
+        const best = closed[0];
+        return {
+            odometer: best.odometer,
+            shiftId: best.shift.id || null,
+            endTime: best.shift.endTime || best.shift.startTime || null
+        };
+    }
+
     function _getVehicleLastOdometer(vehicle, completedShiftsList) {
-        let best = Number(vehicle?.currentOdometer) || 0;
+        // Fuente única de verdad: el odómetro actual guardado en la ficha del vehículo
+        const vehOdo = Number(vehicle?.currentOdometer);
+        if (!isNaN(vehOdo) && vehOdo > 0) {
+            return vehOdo;
+        }
         const vid = vehicle && vehicle.id ? String(vehicle.id) : '';
-        if (vid && Array.isArray(completedShiftsList)) {
-            for (const s of completedShiftsList) {
-                if (!s || String(s.vehicleId) !== vid) continue;
-                const cand = Math.max(Number(s.endOdometer) || 0, Number(s.startOdometer) || 0);
-                if (cand > best) best = cand;
+        const latest = _getLatestCompletedShiftForVehicle(vid, completedShiftsList);
+        return (latest && latest.odometer > 0) ? latest.odometer : 0;
+    }
+
+    async function recalculateVehicleOdometer(vehicleId) {
+        if (!vehicleId) return null;
+        const vid = String(vehicleId);
+        let vehicle = null;
+        try {
+            vehicle = await DB.get('vehicles', vid);
+        } catch (_) {}
+
+        let resolvedOdo = vehicle ? (Number(vehicle.currentOdometer) || 0) : 0;
+        try {
+            const recentCompleted = await DB.getRecentCompletedShifts(120).catch(() => []);
+            const latest = _getLatestCompletedShiftForVehicle(vid, recentCompleted);
+            if (vehicle && latest && latest.odometer > 0) {
+                // Permite expresamente bajar o subir el odómetro del vehículo según el último turno cronológico
+                vehicle.currentOdometer = latest.odometer;
+                await DB.put('vehicles', vehicle);
+                resolvedOdo = latest.odometer;
+                _vehicleLastOdoMap[vid] = latest.odometer;
+            }
+        } catch (err) {
+            console.warn('⚠️ Error recalculando odómetro local del vehículo:', err);
+        }
+
+        // Respaldo autoritativo en backend sobre TODO el historial de turnos (permite corregir incluso si hay >360 registros)
+        if (typeof fetch === 'function') {
+            try {
+                const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+                const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 4000) : null;
+                const fleetId = (typeof DB !== 'undefined' && typeof DB.getFleet === 'function' && DB.getFleet())
+                    || (typeof Auth !== 'undefined' && typeof Auth.getFleetId === 'function' ? Auth.getFleetId() : '')
+                    || '-OnPd8HaV1VZWBnYQQX7';
+                const res = await fetch(`${_getServerOriginShifts()}/api/vehicles/recalculate-odometer`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    signal: ctrl ? ctrl.signal : undefined,
+                    body: JSON.stringify({ fleetId, vehicleId: vid })
+                });
+                if (timer) clearTimeout(timer);
+                const json = await res.json().catch(() => null);
+                if (json && json.ok && Number(json.currentOdometer) > 0) {
+                    const srvOdo = Number(json.currentOdometer);
+                    resolvedOdo = srvOdo;
+                    _vehicleLastOdoMap[vid] = srvOdo;
+                    if (vehicle && Number(vehicle.currentOdometer) !== srvOdo) {
+                        vehicle.currentOdometer = srvOdo;
+                        try { localStorage.setItem(`fleetadmin_cache_vehicles_${vid}`, JSON.stringify(vehicle)); } catch (_) {}
+                    }
+                }
+            } catch (_) {}
+        }
+
+        return resolvedOdo;
+    }
+
+    function syncVehicleOdometersInDom(vehiclesList) {
+        if (!Array.isArray(vehiclesList)) return;
+        for (const v of vehiclesList) {
+            if (!v || !v.id) continue;
+            const odo = Number(v.currentOdometer) || 0;
+            if (odo > 0) _vehicleLastOdoMap[String(v.id)] = odo;
+        }
+        if (typeof document === 'undefined') return;
+        const sel = document.getElementById('shiftVehicle');
+        if (!sel) return;
+
+        for (const v of vehiclesList) {
+            if (!v || !v.id) continue;
+            const vid = String(v.id);
+            const opt = Array.from(sel.options).find(o => String(o.value) === vid);
+            if (!opt) continue;
+            const odo = Number(v.currentOdometer) || 0;
+            opt.setAttribute('data-last-odo', String(odo));
+            const newTag = odo > 0 ? `(Último: ${_formatKmAR(odo)} km)` : '(Sin registro previo)';
+            if (/\((Último:[^)]+|Sin registro previo)\)/.test(opt.textContent)) {
+                opt.textContent = opt.textContent.replace(/\((Último:[^)]+|Sin registro previo)\)/, newTag);
             }
         }
-        return best;
+        onStartShiftInputChange();
     }
 
     function _validateStartShiftData({ odometerKm, lastOdometer }) {
@@ -1094,7 +1213,11 @@ const ShiftsModule = (() => {
         }
 
         // Validación autoritativa en backend cuando hay conectividad
+        const fleetIdForVal = (typeof Auth !== 'undefined' && typeof Auth.getFleetId === 'function' && Auth.getFleetId())
+            || (typeof DB !== 'undefined' && typeof DB.getFleet === 'function' ? DB.getFleet() : '');
         const serverCheck = await _validateShiftOnServer({
+            fleetId: fleetIdForVal,
+            vehicleId,
             mode: 'start',
             startOdometer: odometerKm,
             lastVehicleOdometer,
@@ -1607,6 +1730,9 @@ const ShiftsModule = (() => {
         if (confirm('¿Estás seguro de que deseas eliminar este turno permanentemente? Esta acción borrará el registro de horas, kilómetros y ganancias asociados a este turno.')) {
             const targetShift = await DB.get('shifts', shiftId);
             await DB.remove('shifts', shiftId);
+            if (targetShift && targetShift.vehicleId) {
+                await recalculateVehicleOdometer(targetShift.vehicleId);
+            }
             if (targetShift && targetShift.status === 'active' && targetShift.driverId && typeof firebase !== 'undefined' && firebase.database) {
                 try {
                     const nowMs = Date.now();
@@ -1818,12 +1944,9 @@ const ShiftsModule = (() => {
 
         await DB.put('shifts', shift);
 
-        if (shift.endOdometer) {
-            const vehicle = await DB.get('vehicles', shift.vehicleId);
-            if (vehicle && (vehicle.currentOdometer || 0) < shift.endOdometer) {
-                vehicle.currentOdometer = shift.endOdometer;
-                await DB.put('vehicles', vehicle);
-            }
+        // Recalcular automáticamente el odómetro real del vehículo (permite bajarlo si se corrigió un error previo)
+        if (shift.vehicleId) {
+            await recalculateVehicleOdometer(shift.vehicleId);
         }
 
         Components.closeModal();
@@ -1939,7 +2062,7 @@ const ShiftsModule = (() => {
 
     return {
         render, startShift, endShift, selectShiftType, deleteShift, editShift, saveEditShift, previewPhoto, validateEditKm,
-        onStartShiftInputChange, onEndShiftInputChange,
+        onStartShiftInputChange, onEndShiftInputChange, recalculateVehicleOdometer, syncVehicleOdometersInDom,
         getActiveShiftData: () => ({ shiftId: _activeShiftId, vehicleId: _activeVehicleId, vehicleName: _activeVehicleName }),
         checkActiveShift, hydrateActiveShift, extendActiveShift, dismissBatteryBanner,
         _debug: {
@@ -1948,6 +2071,7 @@ const ShiftsModule = (() => {
             parseOdometerValue: _parseOdometerValue,
             parseEarningsARS: _parseEarningsARS,
             getVehicleLastOdometer: _getVehicleLastOdometer,
+            getLatestCompletedShiftForVehicle: _getLatestCompletedShiftForVehicle,
             formatKmAR: _formatKmAR,
             formatMoneyAR: _formatMoneyAR
         }
