@@ -1005,11 +1005,24 @@ const I18n = (() => {
 
     let currentLang = 'es';
 
+    function _normalizeLangCode(lang) {
+        const raw = String(lang || '').trim().toLowerCase();
+        if (!raw) return 'es';
+        if (raw === 'es' || raw.startsWith('es-') || raw.startsWith('es_')) return 'es';
+        if (raw === 'en' || raw.startsWith('en-') || raw.startsWith('en_')) return 'en';
+        if (raw === 'pt' || raw.startsWith('pt-') || raw.startsWith('pt_')) return 'pt';
+        return translations[raw] ? raw : 'es';
+    }
+
     function setLanguage(lang) {
-        if (translations[lang]) {
-            currentLang = lang;
-            localStorage.setItem('fleetadmin_lang', lang);
-            document.documentElement.lang = lang;
+        const normalized = _normalizeLangCode(lang);
+        if (translations[normalized]) {
+            currentLang = normalized;
+            localStorage.setItem('fleetadmin_lang', normalized);
+            document.documentElement.lang = normalized;
+            if (typeof Units !== 'undefined' && typeof Units.enforceUnitsForLanguage === 'function') {
+                Units.enforceUnitsForLanguage(normalized);
+            }
         }
     }
 
@@ -1028,10 +1041,19 @@ const I18n = (() => {
 
     function init() {
         const saved = localStorage.getItem('fleetadmin_lang');
-        if (saved && translations[saved]) {
-            currentLang = saved;
+        if (saved) {
+            const normalized = _normalizeLangCode(saved);
+            if (translations[normalized]) {
+                currentLang = normalized;
+                if (saved !== normalized) {
+                    localStorage.setItem('fleetadmin_lang', normalized);
+                }
+            }
         }
         document.documentElement.lang = currentLang;
+        if (typeof Units !== 'undefined' && typeof Units.enforceUnitsForLanguage === 'function') {
+            Units.enforceUnitsForLanguage(currentLang);
+        }
     }
 
     function getAvailableLanguages() {

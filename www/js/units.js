@@ -14,22 +14,101 @@ const Units = (() => {
     const BELT_INTERVAL_KM = 60000;
     const BELT_WARNING_KM = 5000;
 
+    // Verificar si el idioma activo es Español (es / es-AR / es-*)
+    function isSpanishLanguage(lang) {
+        let resolved = lang;
+        if (!resolved && typeof I18n !== 'undefined' && typeof I18n.getLanguage === 'function') {
+            resolved = I18n.getLanguage();
+        }
+        if (!resolved && typeof localStorage !== 'undefined') {
+            try { resolved = localStorage.getItem('fleetadmin_lang'); } catch (_) {}
+        }
+        if (!resolved && typeof document !== 'undefined' && document.documentElement) {
+            resolved = document.documentElement.lang;
+        }
+        if (!resolved && typeof navigator !== 'undefined') {
+            resolved = navigator.language;
+        }
+        resolved = String(resolved || 'es').trim().toLowerCase();
+        return resolved === 'es' || resolved.startsWith('es-') || resolved.startsWith('es_');
+    }
+
+    // Forzar KM + L cuando el idioma es Español, limpiando cualquier MI/GAL viejo en localStorage/caché
+    function enforceUnitsForLanguage(lang) {
+        if (isSpanishLanguage(lang)) {
+            try {
+                if (typeof localStorage !== 'undefined') {
+                    localStorage.setItem('fleetadmin_distance_unit', 'km');
+                    localStorage.setItem('fleetadmin_volume_unit', 'l');
+                    for (let i = 0; i < localStorage.length; i++) {
+                        const k = localStorage.key(i);
+                        if (k && k.startsWith('fleetadmin_cache_prefs_')) {
+                            try {
+                                const raw = localStorage.getItem(k);
+                                const parsed = raw ? JSON.parse(raw) : null;
+                                if (parsed && typeof parsed === 'object' && (parsed.distanceUnit !== 'km' || parsed.volumeUnit !== 'l')) {
+                                    parsed.distanceUnit = 'km';
+                                    parsed.volumeUnit = 'l';
+                                    localStorage.setItem(k, JSON.stringify(parsed));
+                                }
+                            } catch (_) {}
+                        }
+                    }
+                }
+            } catch (_) {}
+            return { distanceUnit: 'km', volumeUnit: 'l', enforced: true };
+        }
+        return {
+            distanceUnit: getDistanceUnit(),
+            volumeUnit: getVolumeUnit(),
+            enforced: false
+        };
+    }
+
     // Obtener unidad actual de distancia
     function getDistanceUnit() {
+        if (isSpanishLanguage()) {
+            try {
+                if (typeof localStorage !== 'undefined' && localStorage.getItem('fleetadmin_distance_unit') !== 'km') {
+                    localStorage.setItem('fleetadmin_distance_unit', 'km');
+                }
+            } catch (_) {}
+            return 'km';
+        }
         return localStorage.getItem('fleetadmin_distance_unit') || 'km';
     }
 
     function setDistanceUnit(unit) {
-        localStorage.setItem('fleetadmin_distance_unit', unit);
+        if (isSpanishLanguage()) {
+            localStorage.setItem('fleetadmin_distance_unit', 'km');
+            return 'km';
+        }
+        const safeUnit = (unit === 'mi') ? 'mi' : 'km';
+        localStorage.setItem('fleetadmin_distance_unit', safeUnit);
+        return safeUnit;
     }
 
     // Obtener unidad actual de volumen
     function getVolumeUnit() {
+        if (isSpanishLanguage()) {
+            try {
+                if (typeof localStorage !== 'undefined' && localStorage.getItem('fleetadmin_volume_unit') !== 'l') {
+                    localStorage.setItem('fleetadmin_volume_unit', 'l');
+                }
+            } catch (_) {}
+            return 'l';
+        }
         return localStorage.getItem('fleetadmin_volume_unit') || 'l';
     }
 
     function setVolumeUnit(unit) {
-        localStorage.setItem('fleetadmin_volume_unit', unit);
+        if (isSpanishLanguage()) {
+            localStorage.setItem('fleetadmin_volume_unit', 'l');
+            return 'l';
+        }
+        const safeUnit = (unit === 'gal') ? 'gal' : 'l';
+        localStorage.setItem('fleetadmin_volume_unit', safeUnit);
+        return safeUnit;
     }
 
     // --- Conversiones de distancia ---
@@ -130,6 +209,7 @@ const Units = (() => {
     }
 
     return {
+        isSpanishLanguage, enforceUnitsForLanguage,
         getDistanceUnit, setDistanceUnit,
         getVolumeUnit, setVolumeUnit,
         kmToMi, miToKm,

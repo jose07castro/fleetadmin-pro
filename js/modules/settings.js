@@ -7,6 +7,10 @@ const SettingsModule = (() => {
 
     async function render() {
         try {
+            const isSpanish = typeof Units !== 'undefined' && typeof Units.isSpanishLanguage === 'function' && Units.isSpanishLanguage();
+            if (isSpanish && typeof Units.enforceUnitsForLanguage === 'function') {
+                Units.enforceUnitsForLanguage();
+            }
             const distUnit = Units.getDistanceUnit();
             const volUnit = Units.getVolumeUnit();
             const location = await DB.getSetting('location');
@@ -92,6 +96,11 @@ const SettingsModule = (() => {
             <!-- Unidades de medida -->
             <div class="settings-section">
                 <div class="settings-section-title">📏 ${I18n.t('settings_units')}</div>
+                ${isSpanish ? `
+                <div style="margin:0 0 10px; padding:8px 12px; border-radius:8px; background:rgba(56,189,248,0.12); border:1px solid rgba(56,189,248,0.35); color:#bae6fd; font-size:0.8rem; font-weight:600;">
+                    🇪🇸 Idioma Español activo: las unidades se fijan automáticamente en <strong>KM</strong> y <strong>Litros (L)</strong>. Cambiá a English para usar Millas/Galones.
+                </div>
+                ` : ''}
                 <div class="settings-item">
                     <div>
                         <div class="settings-item-label">${I18n.t('settings_distance')}</div>
@@ -103,6 +112,7 @@ const SettingsModule = (() => {
                             🔵 ${I18n.t('unit_km_short')}
                         </button>
                         <button class="toggle-option ${distUnit === 'mi' ? 'active' : ''}"
+                            ${isSpanish ? 'disabled style="opacity:0.4; cursor:not-allowed;" title="Disponible en idioma English"' : ''}
                             onclick="App.setDistanceUnit('mi')">
                             🔴 ${I18n.t('unit_mi_short')}
                         </button>
@@ -119,6 +129,7 @@ const SettingsModule = (() => {
                             🔵 ${I18n.t('unit_l_short')}
                         </button>
                         <button class="toggle-option ${volUnit === 'gal' ? 'active' : ''}"
+                            ${isSpanish ? 'disabled style="opacity:0.4; cursor:not-allowed;" title="Disponible en idioma English"' : ''}
                             onclick="App.setVolumeUnit('gal')">
                             🔴 ${I18n.t('unit_gal_short')}
                         </button>

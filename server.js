@@ -1951,7 +1951,7 @@ app.post('/api/bot/restart-driver-apps', async (req, res) => {
             clearCache: true,
             forceUpdateCheck: true,
             force_update: vcVal.force_update === true,
-            min_version_web: vcVal.min_version_web || '1.2.255',
+            min_version_web: vcVal.min_version_web || '1.2.256',
             min_version_android: vcVal.min_version_android || '1.2.245',
             android_update_url: vcVal.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app',
             update_message: vcVal.update_message || 'Actualización obligatoria enviada por el Administrador.',
@@ -5130,6 +5130,43 @@ app.delete('/api/admin/alcoholemia/:fleetId/:recordId', async (req, res) => {
 // ============================================
 const MAX_SHIFT_KM = 400;
 const MIN_SHIFT_EARNINGS = 1000;
+const MI_TO_KM = 1.60934;
+
+function _isFleetSpanishMetric(fleetSettings, reqLang) {
+    const langRaw = String(reqLang || fleetSettings?.language || '').trim().toLowerCase();
+    if (langRaw.startsWith('en')) return false;
+    const country = String(fleetSettings?.location?.country || '').trim().toLowerCase();
+    if (/^(united states|usa|u\.s\.a\.?|united kingdom|uk)$/.test(country)) {
+        return false;
+    }
+    return true;
+}
+
+function analyzeMilesConvertedOdometer(value, referenceKm = 0) {
+    const num = Number(value);
+    if (isNaN(num) || num <= 0) {
+        return { valid: false, rawValue: value, hasDecimals: false, isMilesConverted: false, unconvertedInt: 0, normalizedKm: 0 };
+    }
+    const rounded = Math.round(num);
+    const hasDecimals = Math.abs(num - rounded) > 0.0001;
+    const unconverted = num / MI_TO_KM;
+    const unconvertedInt = Math.round(unconverted);
+    const exactMilesProduct = hasDecimals && unconvertedInt >= 100 && Math.abs(unconvertedInt * MI_TO_KM - num) <= 0.015;
+    const ref = Number(referenceKm) || 0;
+    const ratioJumpMatchesRef = ref > 0
+        && Math.abs(num - ref) > MAX_SHIFT_KM
+        && unconvertedInt >= (ref - 50)
+        && unconvertedInt <= (ref + MAX_SHIFT_KM + 200);
+    const isMilesConverted = Boolean(exactMilesProduct || ratioJumpMatchesRef);
+    return {
+        valid: true,
+        rawValue: num,
+        hasDecimals,
+        isMilesConverted,
+        unconvertedInt,
+        normalizedKm: isMilesConverted ? unconvertedInt : rounded
+    };
+}
 
 function _getShiftChronoMs(shift) {
     if (!shift || typeof shift !== 'object') return 0;
@@ -5141,7 +5178,7 @@ function _getShiftChronoMs(shift) {
     return (!isNaN(updMs) && updMs > 0) ? updMs : 0;
 }
 
-function _getLatestCompletedShiftForVehicle(vehicleId, shiftsList) {
+function _getLatestCompletedShiftForVehicle(vehicleId, shiftsList, isSpanishMetric = true) {
     const vid = vehicleId ? String(vehicleId) : '';
     if (!vid || !Array.isArray(shiftsList)) return null;
     const closed = [];
@@ -5150,12 +5187,13 @@ function _getLatestCompletedShiftForVehicle(vehicleId, shiftsList) {
         const isClosed = s.status === 'completed' || s.shiftState === 'FINALIZADO_TURNO';
         const endOdo = Number(s.endOdometer);
         if (!isClosed || isNaN(endOdo) || endOdo <= 0) continue;
+        const normalizedOdo = isSpanishMetric ? Math.round(endOdo) : endOdo;
         closed.push({
             shift: s,
             chronoMs: _getShiftChronoMs(s),
             startMs: s.startTime ? (Date.parse(s.startTime) || 0) : 0,
             updMs: (s.updatedAt || s.createdAt) ? (Date.parse(s.updatedAt || s.createdAt) || 0) : 0,
-            odometer: endOdo
+            odometer: normalizedOdo
         });
     }
     if (closed.length === 0) return null;
@@ -5172,7 +5210,7 @@ function _getLatestCompletedShiftForVehicle(vehicleId, shiftsList) {
     };
 }
 
-function validateShiftBusinessRules({ mode, startOdometer, endOdometer, lastVehicleOdometer, earnings, isAdmin }) {
+function validateShiftBusinessRules({ mode, startOdometer, endOdometer, lastVehicleOdometer, earnings, isAdmin, isSpanishMetric = true }) {
     const formatKmAR = (n) => Math.round(Number(n) || 0).toLocaleString('es-AR');
 
     if (mode === 'start') {
@@ -5180,6 +5218,26 @@ function validateShiftBusinessRules({ mode, startOdometer, endOdometer, lastVehi
         const lastKm = Number(lastVehicleOdometer) || 0;
         if (isNaN(startKm) || startKm <= 0) {
             return { ok: false, field: 'startOdometer', error: 'Revisar datos de kilometraje: ingresá el odómetro inicial válido del vehículo.' };
+        }
+        if (isSpanishMetric) {
+            const odoAnalysis = analyzeMilesConvertedOdometer(startKm, lastKm);
+            if (odoAnalysis.isMilesConverted) {
+                return {
+                    ok: false,
+                    field: 'startOdometer',
+                    code: 'MILES_DETECTED',
+                    expectedKm: odoAnalysis.unconvertedInt,
+                    error: `Revisar unidad de odómetro: el valor ingresado (${startKm}) parece estar convertido desde Millas (MI). Tu flota opera en Kilómetros (KM) — valor esperado aprox. ${formatKmAR(odoAnalysis.unconvertedInt)} km. Cambiá la unidad a KM en Configuración o reiniciá la app.`
+                };
+            }
+            if (!isAdmin && odoAnalysis.hasDecimals) {
+                return {
+                    ok: false,
+                    field: 'startOdometer',
+                    code: 'DECIMAL_KM_NOT_ALLOWED',
+                    error: 'Revisar datos de kilometraje: el odómetro en KM debe ingresarse como número entero sin decimales.'
+                };
+            }
         }
         if (!isAdmin && lastKm > 0 && (startKm < lastKm || (startKm - lastKm) > MAX_SHIFT_KM)) {
             return {
@@ -5197,6 +5255,26 @@ function validateShiftBusinessRules({ mode, startOdometer, endOdometer, lastVehi
         const kmRecorridos = endKm - startKm;
         const cleanEarnings = Number(earnings);
 
+        if (isSpanishMetric && !isNaN(endKm) && endKm > 0) {
+            const endAnalysis = analyzeMilesConvertedOdometer(endKm, startKm);
+            if (endAnalysis.isMilesConverted) {
+                return {
+                    ok: false,
+                    field: 'endOdometer',
+                    code: 'MILES_DETECTED',
+                    expectedKm: endAnalysis.unconvertedInt,
+                    error: `Revisar unidad de odómetro: el valor ingresado (${endKm}) parece estar convertido desde Millas (MI). Tu flota opera en Kilómetros (KM) — valor esperado aprox. ${formatKmAR(endAnalysis.unconvertedInt)} km. Cambiá la unidad a KM en Configuración o reiniciá la app.`
+                };
+            }
+            if (!isAdmin && endAnalysis.hasDecimals) {
+                return {
+                    ok: false,
+                    field: 'endOdometer',
+                    code: 'DECIMAL_KM_NOT_ALLOWED',
+                    error: 'Revisar datos de kilometraje: el odómetro en KM debe ingresarse como número entero sin decimales.'
+                };
+            }
+        }
         if (isNaN(endKm) || endKm <= startKm) {
             return {
                 ok: false,
@@ -5237,31 +5315,38 @@ app.post('/api/vehicles/recalculate-odometer', async (req, res) => {
             return res.status(503).json({ ok: false, error: 'Base de datos no disponible' });
         }
 
-        const [vehSnap, shiftsSnap] = await Promise.all([
+        const [vehSnap, shiftsSnap, settingsSnap] = await Promise.all([
             db.ref(`fleets/${fleetId}/vehicles/${vehicleId}`).once('value'),
-            db.ref(`fleets/${fleetId}/shifts`).once('value')
+            db.ref(`fleets/${fleetId}/shifts`).once('value'),
+            db.ref(`fleets/${fleetId}/settings`).once('value').catch(() => null)
         ]);
         const veh = vehSnap.val();
         if (!veh) {
             return res.status(404).json({ ok: false, error: 'Vehículo no encontrado' });
         }
 
+        const isSpanishMetric = _isFleetSpanishMetric(settingsSnap ? settingsSnap.val() : null);
         const shiftsVal = shiftsSnap.val() || {};
         const shiftsList = Object.entries(shiftsVal)
             .filter(([, s]) => s && typeof s === 'object')
             .map(([key, s]) => ({ ...s, id: s.id || key }));
 
-        const latest = _getLatestCompletedShiftForVehicle(vehicleId, shiftsList);
+        const latest = _getLatestCompletedShiftForVehicle(vehicleId, shiftsList, isSpanishMetric);
         if (latest && latest.odometer > 0) {
+            let cleanOdo = latest.odometer;
+            if (isSpanishMetric) {
+                const check = analyzeMilesConvertedOdometer(cleanOdo, 0);
+                cleanOdo = check.isMilesConverted ? check.unconvertedInt : Math.round(cleanOdo);
+            }
             const nowIso = new Date().toISOString();
             await db.ref(`fleets/${fleetId}/vehicles/${vehicleId}`).update({
-                currentOdometer: latest.odometer,
+                currentOdometer: cleanOdo,
                 updatedAt: nowIso
             });
             return res.json({
                 ok: true,
                 vehicleId,
-                currentOdometer: latest.odometer,
+                currentOdometer: cleanOdo,
                 latestShiftId: latest.shiftId,
                 endTime: latest.endTime,
                 updated: true
@@ -5271,7 +5356,7 @@ app.post('/api/vehicles/recalculate-odometer', async (req, res) => {
         return res.json({
             ok: true,
             vehicleId,
-            currentOdometer: Number(veh.currentOdometer) || 0,
+            currentOdometer: isSpanishMetric ? Math.round(Number(veh.currentOdometer) || 0) : (Number(veh.currentOdometer) || 0),
             latestShiftId: null,
             updated: false
         });
@@ -5292,6 +5377,14 @@ app.post('/api/shifts/validate', async (req, res) => {
         const db = WhatsappBot.getDb();
         let lastVehicleOdometer = Number(body.lastVehicleOdometer) || 0;
         let startOdometer = Number(body.startOdometer);
+        let isSpanishMetric = _isFleetSpanishMetric(null, body.language);
+
+        if (db) {
+            try {
+                const settingsSnap = await db.ref(`fleets/${fleetId}/settings`).once('value').catch(() => null);
+                isSpanishMetric = _isFleetSpanishMetric(settingsSnap ? settingsSnap.val() : null, body.language);
+            } catch (_) {}
+        }
 
         if (db && vehicleId) {
             try {
@@ -5300,14 +5393,14 @@ app.post('/api/shifts/validate', async (req, res) => {
                 const vehOdo = Number(veh && veh.currentOdometer);
                 if (!isNaN(vehOdo) && vehOdo > 0) {
                     // Fuente única de verdad: el odómetro actual guardado en la ficha del vehículo
-                    lastVehicleOdometer = vehOdo;
+                    lastVehicleOdometer = isSpanishMetric ? Math.round(vehOdo) : vehOdo;
                 } else {
                     const shiftsSnap = await db.ref(`fleets/${fleetId}/shifts`).once('value');
                     const shiftsVal = shiftsSnap.val() || {};
                     const shiftsList = Object.entries(shiftsVal)
                         .filter(([, s]) => s && typeof s === 'object')
                         .map(([key, s]) => ({ ...s, id: s.id || key }));
-                    const latest = _getLatestCompletedShiftForVehicle(vehicleId, shiftsList);
+                    const latest = _getLatestCompletedShiftForVehicle(vehicleId, shiftsList, isSpanishMetric);
                     if (latest && latest.odometer > 0) {
                         lastVehicleOdometer = latest.odometer;
                     }
@@ -5316,7 +5409,7 @@ app.post('/api/shifts/validate', async (req, res) => {
                     const sSnap = await db.ref(`fleets/${fleetId}/shifts/${shiftId}`).once('value');
                     const s = sSnap.val();
                     if (s && Number(s.startOdometer) > 0) {
-                        startOdometer = Number(s.startOdometer);
+                        startOdometer = isSpanishMetric ? Math.round(Number(s.startOdometer)) : Number(s.startOdometer);
                     }
                 }
             } catch (_) {}
@@ -5328,7 +5421,8 @@ app.post('/api/shifts/validate', async (req, res) => {
             endOdometer: body.endOdometer,
             lastVehicleOdometer,
             earnings: body.earnings,
-            isAdmin
+            isAdmin,
+            isSpanishMetric
         });
 
         if (!result.ok) {
@@ -5339,6 +5433,117 @@ app.post('/api/shifts/validate', async (req, res) => {
         res.status(500).json({ ok: false, error: e.message });
     }
 });
+
+function startSpanishKmOdometerGuard(db) {
+    if (!db || startSpanishKmOdometerGuard._started) return;
+    startSpanishKmOdometerGuard._started = true;
+
+    const guardedFleets = new Set();
+    const attachFleetGuard = async (fleetId, fleetData) => {
+        if (!fleetId || guardedFleets.has(fleetId)) return;
+        const settings = (fleetData && fleetData.settings) || null;
+        if (!_isFleetSpanishMetric(settings)) return;
+        guardedFleets.add(fleetId);
+
+        let initialShiftsLoaded = false;
+        let initialVehiclesLoaded = false;
+
+        const sanitizeShiftSnap = async (snap) => {
+            if (!initialShiftsLoaded) return;
+            try {
+                const s = snap.val();
+                const sid = snap.key;
+                if (!s || typeof s !== 'object' || !sid) return;
+
+                let refKm = 0;
+                if (s.vehicleId) {
+                    const vSnap = await db.ref(`fleets/${fleetId}/vehicles/${s.vehicleId}/currentOdometer`).once('value').catch(() => null);
+                    refKm = Number(vSnap ? vSnap.val() : 0) || 0;
+                }
+
+                const patch = {};
+                if (s.startOdometer !== undefined && s.startOdometer !== null) {
+                    const aStart = analyzeMilesConvertedOdometer(s.startOdometer, refKm);
+                    if (aStart.valid && (aStart.isMilesConverted || aStart.hasDecimals) && aStart.normalizedKm !== Number(s.startOdometer)) {
+                        patch.startOdometer = aStart.normalizedKm;
+                    }
+                }
+                const endRef = patch.startOdometer || Number(s.startOdometer) || refKm;
+                if (s.endOdometer !== undefined && s.endOdometer !== null) {
+                    const aEnd = analyzeMilesConvertedOdometer(s.endOdometer, endRef);
+                    if (aEnd.valid && (aEnd.isMilesConverted || aEnd.hasDecimals) && aEnd.normalizedKm !== Number(s.endOdometer)) {
+                        patch.endOdometer = aEnd.normalizedKm;
+                    }
+                }
+
+                if (Object.keys(patch).length > 0) {
+                    patch.odometerGuardFixedAt = new Date().toISOString();
+                    await db.ref(`fleets/${fleetId}/shifts/${sid}`).update(patch);
+                    console.log(`🛡️ [KM-GUARD] Turno ${sid} normalizado a KM enteros en flota ${fleetId}:`, patch);
+                }
+            } catch (err) {
+                console.warn(`⚠️ [KM-GUARD] Error sanitizando turno (${fleetId}):`, err.message);
+            }
+        };
+
+        const sanitizeVehicleSnap = async (snap) => {
+            if (!initialVehiclesLoaded) return;
+            try {
+                const v = snap.val();
+                const vid = snap.key;
+                if (!v || typeof v !== 'object' || !vid || v.currentOdometer === undefined || v.currentOdometer === null) return;
+
+                const shiftsSnap = await db.ref(`fleets/${fleetId}/shifts`).limitToLast(40).once('value').catch(() => null);
+                const shiftsVal = (shiftsSnap && shiftsSnap.val()) || {};
+                const shiftsList = Object.entries(shiftsVal)
+                    .filter(([, x]) => x && typeof x === 'object')
+                    .map(([k, x]) => ({ ...x, id: x.id || k }));
+                const latest = _getLatestCompletedShiftForVehicle(vid, shiftsList, true);
+                const refKm = latest ? latest.odometer : 0;
+
+                const analysis = analyzeMilesConvertedOdometer(v.currentOdometer, refKm);
+                if (!analysis.valid) return;
+
+                if (analysis.isMilesConverted || analysis.hasDecimals) {
+                    const fixedKm = analysis.normalizedKm;
+                    if (fixedKm > 0 && fixedKm !== Number(v.currentOdometer)) {
+                        await db.ref(`fleets/${fleetId}/vehicles/${vid}`).update({
+                            currentOdometer: fixedKm,
+                            odometerGuardFixedAt: new Date().toISOString()
+                        });
+                        console.log(`🛡️ [KM-GUARD] Vehículo ${vid} normalizado a KM enteros (${v.currentOdometer} -> ${fixedKm}) en flota ${fleetId}`);
+                    }
+                }
+            } catch (err) {
+                console.warn(`⚠️ [KM-GUARD] Error sanitizando vehículo (${fleetId}):`, err.message);
+            }
+        };
+
+        const shiftsQuery = db.ref(`fleets/${fleetId}/shifts`).limitToLast(20);
+        shiftsQuery.on('child_added', sanitizeShiftSnap);
+        shiftsQuery.on('child_changed', sanitizeShiftSnap);
+        shiftsQuery.once('value').then(() => { initialShiftsLoaded = true; }).catch(() => { initialShiftsLoaded = true; });
+
+        const vehiclesRef = db.ref(`fleets/${fleetId}/vehicles`);
+        vehiclesRef.on('child_added', sanitizeVehicleSnap);
+        vehiclesRef.on('child_changed', sanitizeVehicleSnap);
+        vehiclesRef.once('value').then(() => { initialVehiclesLoaded = true; }).catch(() => { initialVehiclesLoaded = true; });
+    };
+
+    try {
+        db.ref('fleets').once('value').then((snap) => {
+            const allFleets = snap.val() || {};
+            for (const [fid, fdata] of Object.entries(allFleets)) {
+                attachFleetGuard(fid, fdata);
+            }
+            console.log(`🛡️ [KM-GUARD] Protección automática de odómetros en KM activa para ${guardedFleets.size} flota(s) en Español ✅`);
+        }).catch((e) => {
+            console.warn('⚠️ [KM-GUARD] Error listando flotas:', e.message);
+        });
+    } catch (err) {
+        console.warn('⚠️ [KM-GUARD] No se pudo iniciar:', err.message);
+    }
+}
 
 app.get('*', (req, res) => {
     res.sendFile(path.join(__dirname, 'index.html'));
@@ -5407,6 +5612,7 @@ app.listen(PORT, '0.0.0.0', () => {
                     }
                 });
                 console.log('📡 [SPEED-INFRACTIONS] Listener en tiempo real de driver_positions activado ✅');
+                startSpanishKmOdometerGuard(db);
             }
         } catch (e) {
             console.error('❌ Error inicializando SpeedInfractions:', e.message);

@@ -256,7 +256,7 @@ if (window.location.hostname === 'localhost' ||
    ============================================ */
 
 const App = (() => {
-    const LOCAL_APP_VERSION = '1.2.255';
+    const LOCAL_APP_VERSION = '1.2.256';
     window.APP_VERSION = LOCAL_APP_VERSION;
 
     let _lastResumeTime = 0; // Top-level App IIFE
@@ -908,8 +908,11 @@ const App = (() => {
             // 0.5. Configurar Pull-To-Refresh visual (v122)
             setupPullToRefresh();
 
-            // 1. Inicializar sistema de idiomas
+            // 1. Inicializar sistema de idiomas y forzar KM/L en Español
             I18n.init();
+            if (typeof Units !== 'undefined' && typeof Units.enforceUnitsForLanguage === 'function') {
+                Units.enforceUnitsForLanguage(I18n.getLanguage());
+            }
 
             // 1.5. Inicializar panel de personalización UI (v110)
             if (typeof UISettings !== 'undefined') {
@@ -1349,21 +1352,38 @@ const App = (() => {
         }
     }
 
-    // Cambiar idioma y refrescar la vista actual
+    // Cambiar idioma y refrescar la vista actual (forzando KM/L en Español)
     function setLanguage(lang) {
         I18n.setLanguage(lang);
+        if (typeof Units !== 'undefined' && typeof Units.enforceUnitsForLanguage === 'function') {
+            Units.enforceUnitsForLanguage(lang);
+        }
         Router.navigate(Router.getCurrentRoute() || 'login');
     }
 
     // Cambiar unidad de distancia y refrescar
     function setDistanceUnit(unit) {
-        Units.setDistanceUnit(unit);
+        if (typeof Units !== 'undefined' && typeof Units.isSpanishLanguage === 'function' && Units.isSpanishLanguage() && unit !== 'km') {
+            Units.setDistanceUnit('km');
+            if (typeof Components !== 'undefined' && typeof Components.showToast === 'function') {
+                Components.showToast('🇪🇸 En Español las unidades se mantienen automáticamente en KM y Litros (L).', 'info');
+            }
+        } else {
+            Units.setDistanceUnit(unit);
+        }
         Router.navigate(Router.getCurrentRoute());
     }
 
     // Cambiar unidad de volumen y refrescar
     function setVolumeUnit(unit) {
-        Units.setVolumeUnit(unit);
+        if (typeof Units !== 'undefined' && typeof Units.isSpanishLanguage === 'function' && Units.isSpanishLanguage() && unit !== 'l') {
+            Units.setVolumeUnit('l');
+            if (typeof Components !== 'undefined' && typeof Components.showToast === 'function') {
+                Components.showToast('🇪🇸 En Español las unidades se mantienen automáticamente en KM y Litros (L).', 'info');
+            }
+        } else {
+            Units.setVolumeUnit(unit);
+        }
         Router.navigate(Router.getCurrentRoute());
     }
 

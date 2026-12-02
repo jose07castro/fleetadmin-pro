@@ -152,6 +152,21 @@ const DB = (() => {
         return res;
     }
 
+    // Normalizar odómetros enteros en KM cuando el idioma activo es Español
+    function _normalizeOdometerFieldsInPlace(obj, storeName) {
+        if (!obj || typeof obj !== 'object') return obj;
+        if (storeName !== 'shifts' && storeName !== 'vehicles') return obj;
+        if (typeof Units !== 'undefined' && typeof Units.isSpanishLanguage === 'function' && Units.isSpanishLanguage()) {
+            for (const odoField of ['startOdometer', 'endOdometer', 'currentOdometer']) {
+                if (obj[odoField] !== undefined && obj[odoField] !== null && obj[odoField] !== '') {
+                    const nVal = Number(obj[odoField]);
+                    if (!isNaN(nVal) && nVal > 0) obj[odoField] = Math.round(nVal);
+                }
+            }
+        }
+        return obj;
+    }
+
     // --- Operaciones CRUD genéricas (dentro de la flota activa) ---
     async function add(storeName, data) {
         const ref = db.ref(fleetPath(storeName)).push();
@@ -172,6 +187,8 @@ const DB = (() => {
             console.trace('🔬 DB.add TRACE — ¿QUIÉN ENVIÓ ESTO?');
         }
         // ═══ FIN DIAGNÓSTICO ═══
+
+        _normalizeOdometerFieldsInPlace(newItem, storeName);
 
         // Validación defensiva de turnos antes de persistir
         if (storeName === 'shifts' && !(typeof Auth !== 'undefined' && typeof Auth.isOwner === 'function' && Auth.isOwner() && Auth.getActiveView && Auth.getActiveView() === 'admin')) {
@@ -201,6 +218,7 @@ const DB = (() => {
         }
         let sanitized = _sanitizeForFirebase(data);
         if (storeName === 'users') sanitized = _prepareUserForWrite(sanitized);
+        _normalizeOdometerFieldsInPlace(sanitized, storeName);
         const updated = {
             ...sanitized,
             updatedAt: new Date().toISOString()

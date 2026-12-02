@@ -1190,7 +1190,10 @@ const ShiftsModule = (() => {
             }
         }
 
-        const odometerKm = Units.toKm(odoStart);
+        const rawUnitKm = Units.toKm(odoStart);
+        const odometerKm = (typeof Units !== 'undefined' && typeof Units.getDistanceUnit === 'function' && Units.getDistanceUnit() === 'km')
+            ? Math.round(rawUnitKm)
+            : rawUnitKm;
 
         // Resolver nombre y último odómetro válido del vehículo
         const vehicleData = await DB.get('vehicles', vehicleId);
@@ -1221,6 +1224,8 @@ const ShiftsModule = (() => {
             mode: 'start',
             startOdometer: odometerKm,
             lastVehicleOdometer,
+            language: (typeof I18n !== 'undefined' && typeof I18n.getLanguage === 'function') ? I18n.getLanguage() : 'es',
+            distanceUnit: (typeof Units !== 'undefined' && typeof Units.getDistanceUnit === 'function') ? Units.getDistanceUnit() : 'km',
             isAdmin: (typeof Auth !== 'undefined' && Auth.isOwner()) ? true : false
         });
         if (serverCheck && serverCheck.data && serverCheck.data.ok === false) {
@@ -1448,7 +1453,10 @@ const ShiftsModule = (() => {
             return;
         }
 
-        const odometerKm = Units.toKm(odoEnd);
+        const rawEndKm = Units.toKm(odoEnd);
+        const odometerKm = (typeof Units !== 'undefined' && typeof Units.getDistanceUnit === 'function' && Units.getDistanceUnit() === 'km')
+            ? Math.round(rawEndKm)
+            : rawEndKm;
         const vehicle = await DB.get('vehicles', shift.vehicleId);
 
         // Validación estricta de kilometraje (<= inicial o > 400 km) y monto mínimo ($1.000 ARS)
@@ -1485,11 +1493,18 @@ const ShiftsModule = (() => {
             return;
         }
 
+        const fleetIdEndVal = (typeof Auth !== 'undefined' && typeof Auth.getFleetId === 'function' && Auth.getFleetId())
+            || (typeof DB !== 'undefined' && typeof DB.getFleet === 'function' ? DB.getFleet() : '');
         const serverEndCheck = await _validateShiftOnServer({
+            fleetId: fleetIdEndVal,
+            vehicleId: shift.vehicleId,
+            shiftId: shift.id || shiftId,
             mode: 'end',
             startOdometer: shift.startOdometer,
             endOdometer: odometerKm,
             earnings: endCheck.earnings,
+            language: (typeof I18n !== 'undefined' && typeof I18n.getLanguage === 'function') ? I18n.getLanguage() : 'es',
+            distanceUnit: (typeof Units !== 'undefined' && typeof Units.getDistanceUnit === 'function') ? Units.getDistanceUnit() : 'km',
             isAdmin: (typeof Auth !== 'undefined' && Auth.isOwner()) ? true : false
         });
         if (serverEndCheck && serverEndCheck.data && serverEndCheck.data.ok === false) {
