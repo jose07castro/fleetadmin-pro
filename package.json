@@ -4,6 +4,8 @@
   "description": "Administrador de flota",
   "main": "server.js",
   "scripts": {
+    "prestart": "node scripts/generate-version.js",
+    "build": "node scripts/generate-version.js",
     "start": "node server.js"
   },
   "dependencies": {

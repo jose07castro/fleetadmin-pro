@@ -57,9 +57,9 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap"
         rel="stylesheet">
     <!-- Google Maps API -->
-    <link rel="stylesheet" href="css/index.css?v=256">
-    <link rel="stylesheet" href="css/components.css?v=256">
-    <link rel="stylesheet" href="css/modules.css?v=256">
+    <link rel="stylesheet" href="css/index.css?v=257">
+    <link rel="stylesheet" href="css/components.css?v=257">
+    <link rel="stylesheet" href="css/modules.css?v=257">
 </head>
 
 <body>
@@ -90,16 +90,16 @@
     <script src="https://cdn.jsdelivr.net/npm/bcryptjs@2.4.3/dist/bcrypt.min.js"></script>
 
     <!-- Scripts del sistema -->
-    <script src="js/i18n.js?v=256"></script>
-    <script src="js/firebase-config.js?v=256"></script>
-    <script src="js/storage.js?v=256"></script>
-    <script src="js/db.js?v=256"></script>
-    <script src="js/units.js?v=256"></script>
-    <script src="js/auth.js?v=256"></script>
-    <script src="js/alerts.js?v=256"></script>
-    <script src="js/components.js?v=256"></script>
-    <script src="js/modules/onboarding.js?v=256"></script>
-    <script src="js/router.js?v=256"></script>
+    <script src="js/i18n.js?v=257"></script>
+    <script src="js/firebase-config.js?v=257"></script>
+    <script src="js/storage.js?v=257"></script>
+    <script src="js/db.js?v=257"></script>
+    <script src="js/units.js?v=257"></script>
+    <script src="js/auth.js?v=257"></script>
+    <script src="js/alerts.js?v=257"></script>
+    <script src="js/components.js?v=257"></script>
+    <script src="js/modules/onboarding.js?v=257"></script>
+    <script src="js/router.js?v=257"></script>
     <!-- Prevenir alertas de autenticación y asegurar Google Maps API Key oficial -->
     <script>
         window.GOOGLE_MAPS_API_KEY = window.GOOGLE_MAPS_API_KEY || 'AIzaSyCYbKjTGjzumG0hLc8jy0NNapVlBl8wd7g';
@@ -108,54 +108,69 @@
         };
     </script>
     <script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyCYbKjTGjzumG0hLc8jy0NNapVlBl8wd7g&libraries=places"></script>
-    <script src="js/modules/radar-v126.js?v=256"></script>
-    <script src="js/modules/traffic-alerts.js?v=256"></script>
-    <script src="js/modules/copilot.js?v=256"></script>
-    <script src="js/modules/sos.js?v=256"></script>
-    <script src="js/modules/voice-alert.js?v=256"></script>
-    <script src="js/modules/kitt-voice.js?v=256"></script>
-    <script src="js/gps-permissions.js?v=256"></script>
-    <script src="js/fcm.js?v=256"></script>
-    <script src="js/notifications.js?v=256"></script>
-    <script src="js/pwa-install.js?v=256"></script>
-    <script src="js/ui-settings.js?v=256"></script>
-    <script src="js/android-services.js?v=256"></script>
-    <script src="js/app.js?v=256"></script>
+    <script src="js/modules/radar-v126.js?v=257"></script>
+    <script src="js/modules/traffic-alerts.js?v=257"></script>
+    <script src="js/modules/copilot.js?v=257"></script>
+    <script src="js/modules/sos.js?v=257"></script>
+    <script src="js/modules/voice-alert.js?v=257"></script>
+    <script src="js/modules/kitt-voice.js?v=257"></script>
+    <script src="js/gps-permissions.js?v=257"></script>
+    <script src="js/fcm.js?v=257"></script>
+    <script src="js/notifications.js?v=257"></script>
+    <script src="js/pwa-install.js?v=257"></script>
+    <script src="js/ui-settings.js?v=257"></script>
+    <script src="js/android-services.js?v=257"></script>
+    <script src="js/app.js?v=257"></script>
 
     <script>
         // =============================================
         // Service Worker Registration + Update Modal
         // =============================================
         if ('serviceWorker' in navigator) {
-            navigator.serviceWorker.register('sw.js')
+            navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
                 .then(reg => {
                     console.log('Service Worker registrado:', reg.scope);
 
-                    // Detectar nueva versión
+                    // Detectar nueva versión y aplicar actualización limpia automáticamente
                     reg.addEventListener('updatefound', () => {
                         const newWorker = reg.installing;
+                        if (!newWorker) return;
                         newWorker.addEventListener('statechange', () => {
                             if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-                                console.log('🔄 SW: Nueva versión instalada. Mostrando modal...');
-                                _showUpdateModal();
+                                console.log('🔄 SW: Nueva versión instalada.');
+                                if (typeof App !== 'undefined' && typeof App.checkForLiveAppUpdate === 'function') {
+                                    App.checkForLiveAppUpdate('sw_update');
+                                } else {
+                                    _showUpdateModal();
+                                }
                             }
                         });
                     });
 
                     // SW en espera al cargar
                     if (reg.waiting && navigator.serviceWorker.controller) {
-                        _showUpdateModal();
+                        if (typeof App !== 'undefined' && typeof App.checkForLiveAppUpdate === 'function') {
+                            App.checkForLiveAppUpdate('sw_waiting');
+                        } else {
+                            _showUpdateModal();
+                        }
                     }
 
-                    // Forzar chequeo cada 60 segundos
-                    setInterval(() => reg.update(), 60000);
+                    // Forzar chequeo cada 10 minutos
+                    setInterval(() => reg.update(), 10 * 60 * 1000);
                 })
                 .catch(err => console.error('Error registrando SW:', err));
 
-            // Cuando el nuevo SW tome control, recargar
+            // Cuando el nuevo SW tome control, recargar solo si no hay un formulario abierto
             let _refreshing = false;
             navigator.serviceWorker.addEventListener('controllerchange', () => {
                 if (_refreshing) return;
+                if (typeof App !== 'undefined' && typeof App.isEditingForm === 'function' && App.isEditingForm()) {
+                    if (typeof App.checkForLiveAppUpdate === 'function') {
+                        App.checkForLiveAppUpdate('sw_controllerchange');
+                    }
+                    return;
+                }
                 _refreshing = true;
                 window.location.reload();
             });

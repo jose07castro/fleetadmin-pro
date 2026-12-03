@@ -31,11 +31,50 @@ app.use((req, res, next) => {
     next();
 });
 
-// 1. Dejamos que Express sirva los archivos libremente (JS, CSS, HTML, lo que sea)
-app.use(express.static(__dirname));
+const fs = require('fs');
+const { buildVersionManifest, writeVersionFiles } = require('./scripts/generate-version');
+
+// Generar version.json al arrancar el servidor para reflejar el despliegue en vivo
+let _liveVersionManifest = null;
+try {
+    _liveVersionManifest = writeVersionFiles();
+} catch (_) {
+    _liveVersionManifest = buildVersionManifest();
+}
+
+function _sendNoCacheJson(res, payload) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.setHeader('Surrogate-Control', 'no-store');
+    return res.json(payload);
+}
+
+app.get('/version.json', (req, res) => {
+    const manifest = _liveVersionManifest || buildVersionManifest();
+    return _sendNoCacheJson(res, manifest);
+});
+
+app.get('/api/version', (req, res) => {
+    const manifest = _liveVersionManifest || buildVersionManifest();
+    return _sendNoCacheJson(res, { ok: true, ...manifest });
+});
+
+// 1. Dejamos que Express sirva los archivos estáticos con revalidación obligatoria en código principal
+app.use(express.static(__dirname, {
+    setHeaders: (res, filePath) => {
+        const clean = String(filePath || '').toLowerCase();
+        if (clean.endsWith('version.json')) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+        } else if (clean.endsWith('.html') || clean.endsWith('sw.js') || clean.endsWith('.js') || clean.endsWith('.css') || clean.endsWith('manifest.json')) {
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+        }
+    }
+}));
 
 // Servir de forma explícita la carpeta de audios de alertas
-const fs = require('fs');
 const audioDir = path.join(__dirname, 'audio');
 if (!fs.existsSync(audioDir)) {
     fs.mkdirSync(audioDir, { recursive: true });
@@ -1951,7 +1990,7 @@ app.post('/api/bot/restart-driver-apps', async (req, res) => {
             clearCache: true,
             forceUpdateCheck: true,
             force_update: vcVal.force_update === true,
-            min_version_web: vcVal.min_version_web || '1.2.256',
+            min_version_web: vcVal.min_version_web || '1.2.257',
             min_version_android: vcVal.min_version_android || '1.2.245',
             android_update_url: vcVal.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app',
             update_message: vcVal.update_message || 'Actualización obligatoria enviada por el Administrador.',

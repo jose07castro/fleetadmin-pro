@@ -256,7 +256,7 @@ if (window.location.hostname === 'localhost' ||
    ============================================ */
 
 const App = (() => {
-    const LOCAL_APP_VERSION = '1.2.256';
+    const LOCAL_APP_VERSION = '1.2.257';
     window.APP_VERSION = LOCAL_APP_VERSION;
 
     let _lastResumeTime = 0; // Top-level App IIFE
@@ -277,6 +277,212 @@ const App = (() => {
     let _forcedUpdateMinVersion = LOCAL_APP_VERSION;
     let _forcedUpdateIsPreview = false;
     let _forcedUpdateGuardsInstalled = false;
+
+    // Hot Update en vivo vía /version.json (Web/PWA y Android, sin pérdida de sesión/turno)
+    const HOT_UPDATE_INTERVAL_MS = 10 * 60 * 1000;
+    let _pendingHotUpdateVersion = null;
+    let _hotUpdateInProgress = false;
+    let _hotUpdateInterval = null;
+    let _hotUpdateDeferredWatcher = null;
+    let _lastLiveUpdateCheckMs = 0;
+
+    function _getVersionJsonUrl() {
+        const origin = _getRemoteCommandServerOrigin();
+        return `${origin}/version.json?t=${Date.now()}`;
+    }
+
+    function _showHotUpdateNotice(targetVersion, deferred = false) {
+        if (typeof document === 'undefined' || !document.body) return;
+        let box = document.getElementById('hot-update-notice');
+        if (!box) {
+            box = document.createElement('div');
+            box.id = 'hot-update-notice';
+            box.style.cssText = [
+                'position:fixed',
+                'top:14px',
+                'left:50%',
+                'transform:translateX(-50%)',
+                'z-index:2147483645',
+                'max-width:92vw',
+                'padding:12px 18px',
+                'border-radius:12px',
+                'background:linear-gradient(135deg,#0f172a,#1e3a8a)',
+                'border:1.5px solid #38bdf8',
+                'color:#f8fafc',
+                'font-family:Inter,system-ui,sans-serif',
+                'font-size:13px',
+                'font-weight:700',
+                'box-shadow:0 12px 30px rgba(0,0,0,0.45)',
+                'display:flex',
+                'align-items:center',
+                'gap:10px',
+                'pointer-events:none'
+            ].join(';');
+            document.body.appendChild(box);
+        }
+        if (deferred) {
+            box.innerHTML = `<span>🆕</span><span>Actualización v${targetVersion} detectada — se aplicará al guardar/cerrar el formulario</span>`;
+        } else {
+            box.innerHTML = `<span>🔄</span><span>Actualizando FleetAdmin Pro a la última versión... (v${targetVersion})</span>`;
+        }
+    }
+
+    function _removeHotUpdateNotice() {
+        const box = typeof document !== 'undefined' ? document.getElementById('hot-update-notice') : null;
+        if (box && box.parentNode) box.parentNode.removeChild(box);
+    }
+
+    function _markHotUpdateAttempt(version) {
+        const nowStr = String(Date.now());
+        try {
+            if (typeof sessionStorage !== 'undefined') {
+                sessionStorage.setItem('auto_hot_update_last_ver', String(version));
+                sessionStorage.setItem('auto_hot_update_last_ts', nowStr);
+            }
+        } catch (_) {}
+        try {
+            if (typeof localStorage !== 'undefined') {
+                localStorage.setItem('auto_hot_update_last_ver', String(version));
+                localStorage.setItem('auto_hot_update_last_ts', nowStr);
+            }
+        } catch (_) {}
+    }
+
+    function _wasHotUpdateAttemptedRecently(version) {
+        const target = String(version || '').trim();
+        if (!target) return false;
+        const now = Date.now();
+        const isBundledShell = typeof window !== 'undefined' && window.location
+            && (window.location.protocol === 'file:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+        try {
+            const sVer = (typeof sessionStorage !== 'undefined') ? sessionStorage.getItem('auto_hot_update_last_ver') : '';
+            const sTs = (typeof sessionStorage !== 'undefined') ? Number(sessionStorage.getItem('auto_hot_update_last_ts') || 0) : 0;
+            const lVer = (typeof localStorage !== 'undefined') ? localStorage.getItem('auto_hot_update_last_ver') : '';
+            const lTs = (typeof localStorage !== 'undefined') ? Number(localStorage.getItem('auto_hot_update_last_ts') || 0) : 0;
+            const matchedVer = (sVer === target && (now - sTs) < HOT_UPDATE_INTERVAL_MS)
+                || (lVer === target && (now - lTs) < (isBundledShell ? 6 * 3600 * 1000 : HOT_UPDATE_INTERVAL_MS));
+            return matchedVer;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    async function _performCleanHotReload(targetVersion) {
+        if (_hotUpdateInProgress) return false;
+        _hotUpdateInProgress = true;
+        _pendingHotUpdateVersion = null;
+        if (_hotUpdateDeferredWatcher) {
+            clearInterval(_hotUpdateDeferredWatcher);
+            _hotUpdateDeferredWatcher = null;
+        }
+
+        // Anti-bucle ANTES de recargar (sesión y turno activo en localStorage quedan intactos)
+        _markHotUpdateAttempt(targetVersion);
+        _showHotUpdateNotice(targetVersion, false);
+
+        try {
+            if (typeof window !== 'undefined' && 'caches' in window && window.caches) {
+                const keys = await window.caches.keys();
+                await Promise.all(keys.map(k => window.caches.delete(k)));
+            }
+        } catch (_) {}
+
+        try {
+            if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker) {
+                const regs = await navigator.serviceWorker.getRegistrations();
+                await Promise.all(regs.map(async (r) => {
+                    try {
+                        if (r.waiting) r.waiting.postMessage({ type: 'SKIP_WAITING' });
+                        if (r.active) r.active.postMessage({ type: 'CLEAR_ALL_CACHES' });
+                        await r.update();
+                    } catch (_) {}
+                }));
+            }
+        } catch (_) {}
+
+        await new Promise(resolve => setTimeout(resolve, 900));
+
+        try {
+            if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
+                window.location.reload(true);
+            }
+        } catch (_) {
+            if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
+                window.location.reload();
+            }
+        }
+        return true;
+    }
+
+    function _ensureDeferredHotUpdateWatcher() {
+        if (_hotUpdateDeferredWatcher) return;
+        _hotUpdateDeferredWatcher = setInterval(() => {
+            if (!_pendingHotUpdateVersion) {
+                clearInterval(_hotUpdateDeferredWatcher);
+                _hotUpdateDeferredWatcher = null;
+                return;
+            }
+            if (!_isUserEditingForm()) {
+                const ver = _pendingHotUpdateVersion;
+                _performCleanHotReload(ver);
+            }
+        }, 1000);
+    }
+
+    async function checkForLiveAppUpdate(reason = 'manual') {
+        if (_hotUpdateInProgress) return { updated: false, reason: 'in_progress' };
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            return { updated: false, reason: 'offline' };
+        }
+        if (typeof fetch !== 'function') return { updated: false, reason: 'no_fetch' };
+
+        const now = Date.now();
+        if (reason === 'resume' && (now - _lastLiveUpdateCheckMs) < 5000) {
+            return { updated: false, reason: 'debounced' };
+        }
+        _lastLiveUpdateCheckMs = now;
+
+        try {
+            const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 5000) : null;
+            const res = await fetch(_getVersionJsonUrl(), {
+                cache: 'no-store',
+                signal: ctrl ? ctrl.signal : undefined
+            });
+            if (timer) clearTimeout(timer);
+            if (!res || !res.ok) return { updated: false, reason: 'http_error' };
+            const data = await res.json().catch(() => null);
+            const serverVer = data && data.version ? String(data.version).replace(/^v/i, '').trim() : '';
+            const localVer = _getLocalAppVersion();
+
+            if (!serverVer || !localVer || serverVer === localVer) {
+                return { updated: false, upToDate: true, localVer, serverVer };
+            }
+
+            if (_wasHotUpdateAttemptedRecently(serverVer)) {
+                return { updated: false, reason: 'anti_loop_guard', localVer, serverVer };
+            }
+
+            if (_isUserEditingForm()) {
+                _pendingHotUpdateVersion = serverVer;
+                _showHotUpdateNotice(serverVer, true);
+                _ensureDeferredHotUpdateWatcher();
+                return { updated: false, deferred: true, localVer, serverVer };
+            }
+
+            await _performCleanHotReload(serverVer);
+            return { updated: true, localVer, serverVer };
+        } catch (err) {
+            return { updated: false, reason: 'fetch_error', error: err && err.message ? err.message : String(err) };
+        }
+    }
+
+    function _startLiveUpdatePolling() {
+        if (_hotUpdateInterval) return;
+        _hotUpdateInterval = setInterval(() => {
+            checkForLiveAppUpdate('interval_10m');
+        }, HOT_UPDATE_INTERVAL_MS);
+    }
 
     // ============================================================
     // BLOQUEO DE SALIDA Y HEARTBEAT DE TURNO ACTIVO ('IN_PROGRESS')
@@ -914,6 +1120,10 @@ const App = (() => {
                 Units.enforceUnitsForLanguage(I18n.getLanguage());
             }
 
+            // 1.2 Verificar versión en vivo (version.json) y activar polling cada 10 minutos
+            _startLiveUpdatePolling();
+            checkForLiveAppUpdate('init').catch(() => {});
+
             // 1.5. Inicializar panel de personalización UI (v110)
             if (typeof UISettings !== 'undefined') {
                 UISettings.init();
@@ -1445,9 +1655,28 @@ const App = (() => {
             }
         });
 
+        // Evento nativo Capacitor/Cordova resume (Android al volver desde otra app)
+        document.addEventListener('resume', () => {
+            console.log('📱 Capacitor/Cordova resume detectado');
+            _restoreSessionOnResume();
+            checkForLiveAppUpdate('resume').catch(() => {});
+        });
+        try {
+            const capAppPlugin = (typeof window !== 'undefined' && window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App);
+            if (capAppPlugin && typeof capAppPlugin.addListener === 'function') {
+                capAppPlugin.addListener('appStateChange', (state) => {
+                    if (state && state.isActive) {
+                        _restoreSessionOnResume();
+                        checkForLiveAppUpdate('resume').catch(() => {});
+                    }
+                });
+            }
+        } catch (_) {}
+
         // Al recuperar conexión WiFi/datos
         window.addEventListener('online', () => {
             console.log('🌐 Conexión recuperada');
+            checkForLiveAppUpdate('online').catch(() => {});
             // Forzar reconexión de Firebase
             try { firebase.database().goOnline(); } catch(e) {}
             if (Auth.isLoggedIn()) {
@@ -1534,8 +1763,9 @@ const App = (() => {
                 startRealtimeSync();
             }
 
-            // 5.1 Verificar si llegó una orden de reinicio remoto mientras usaba Uber/DiDi
+            // 5.1 Verificar si llegó una orden de reinicio remoto o nueva versión en /version.json mientras estaba en segundo plano
             checkPendingRemoteRestart().catch(() => {});
+            checkForLiveAppUpdate('resume').catch(() => {});
 
             // 5.5. CRÍTICO: Reiniciar SOS listener (se muere en background móvil)
             if (typeof SOSModule !== 'undefined') {
@@ -1963,12 +2193,12 @@ const App = (() => {
 
         // Reevaluar operaciones pendientes al salir de inputs o navegar entre vistas
         document.addEventListener('focusout', () => {
-            if (_latestVersionControlData) {
+            if (_latestVersionControlData || _pendingHotUpdateVersion) {
                 setTimeout(() => checkPendingUpdateAfterSave(), 250);
             }
         }, true);
         window.addEventListener('hashchange', () => {
-            if (_latestVersionControlData) {
+            if (_latestVersionControlData || _pendingHotUpdateVersion) {
                 setTimeout(() => checkPendingUpdateAfterSave(), 250);
             }
         });
@@ -2046,6 +2276,12 @@ const App = (() => {
     }
 
     function checkPendingUpdateAfterSave() {
+        if (_pendingHotUpdateVersion && !_isUserEditingForm()) {
+            const targetVer = _pendingHotUpdateVersion;
+            _pendingHotUpdateVersion = null;
+            _performCleanHotReload(targetVer);
+            return;
+        }
         if (_latestVersionControlData && document.getElementById('pending-update-top-bar')) {
             if (!_isActiveOperationInProgress()) {
                 _evaluateVersionControl(_latestVersionControlData);
@@ -2494,9 +2730,14 @@ const App = (() => {
         showForcedUpdateScreen,
         checkPendingUpdateAfterSave,
         checkPendingRemoteRestart,
+        checkForLiveAppUpdate,
+        isEditingForm: _isUserEditingForm,
         _debug: {
             handleRemoteRestartSnapshot: (snap) => _latestRestartHandler ? _latestRestartHandler(snap) : Promise.resolve(),
-            initRemoteRestartListener: _initRemoteRestartListener
+            initRemoteRestartListener: _initRemoteRestartListener,
+            checkForLiveAppUpdate,
+            performCleanHotReload: _performCleanHotReload,
+            getPendingHotUpdateVersion: () => _pendingHotUpdateVersion
         }
     };
 })();

@@ -1,48 +1,48 @@
 // Service Worker para FleetAdmin Pro - Soporte offline
-const CACHE_NAME = 'fleetadmin-pro-v256';
+const CACHE_NAME = 'fleetadmin-pro-v257';
 const ASSETS = [
     './',
-    './index.html?v=256',
-    './css/index.css?v=256',
-    './css/components.css?v=256',
-    './css/modules.css?v=256',
-    './js/i18n.js?v=256',
-    './js/firebase-config.js?v=256',
-    './js/db.js?v=256',
-    './js/units.js?v=256',
-    './js/auth.js?v=256',
-    './js/alerts.js?v=256',
-    './js/components.js?v=256',
-    './js/router.js?v=256',
-    './js/storage.js?v=256',
-    './js/modules/login.js?v=256',
-    './js/modules/dashboard.js?v=256',
-    './js/modules/shifts.js?v=256',
-    './js/modules/invoicing.js?v=256',
-    './js/modules/alcoholemia.js?v=256',
-    './js/modules/balances.js?v=256',
-    './js/modules/maintenance.js?v=256',
-    './js/modules/vehicles.js?v=256',
-    './js/modules/settings.js?v=256',
-    './js/modules/community.js?v=256',
-    './js/modules/sos.js?v=256',
-    './js/modules/announcements.js?v=256',
-    './js/whatsapp.js?v=256',
-    './js/modules/gps.js?v=256',
-    './js/fcm.js?v=256',
-    './js/notifications.js?v=256',
-    './js/pwa-install.js?v=256',
-    './js/ui-settings.js?v=256',
-    './js/modules/onboarding.js?v=256',
-    './js/modules/radar-v126.js?v=256',
-    './js/modules/traffic-alerts.js?v=256',
-    './js/modules/copilot.js?v=256',
-    './js/modules/voice-alert.js?v=256',
-    './js/modules/kitt-voice.js?v=256',
-    './js/android-services.js?v=256',
-    './js/gps-permissions.js?v=256',
-    './js/app.js?v=256',
-    './manifest.json?v=256',
+    './index.html?v=257',
+    './css/index.css?v=257',
+    './css/components.css?v=257',
+    './css/modules.css?v=257',
+    './js/i18n.js?v=257',
+    './js/firebase-config.js?v=257',
+    './js/db.js?v=257',
+    './js/units.js?v=257',
+    './js/auth.js?v=257',
+    './js/alerts.js?v=257',
+    './js/components.js?v=257',
+    './js/router.js?v=257',
+    './js/storage.js?v=257',
+    './js/modules/login.js?v=257',
+    './js/modules/dashboard.js?v=257',
+    './js/modules/shifts.js?v=257',
+    './js/modules/invoicing.js?v=257',
+    './js/modules/alcoholemia.js?v=257',
+    './js/modules/balances.js?v=257',
+    './js/modules/maintenance.js?v=257',
+    './js/modules/vehicles.js?v=257',
+    './js/modules/settings.js?v=257',
+    './js/modules/community.js?v=257',
+    './js/modules/sos.js?v=257',
+    './js/modules/announcements.js?v=257',
+    './js/whatsapp.js?v=257',
+    './js/modules/gps.js?v=257',
+    './js/fcm.js?v=257',
+    './js/notifications.js?v=257',
+    './js/pwa-install.js?v=257',
+    './js/ui-settings.js?v=257',
+    './js/modules/onboarding.js?v=257',
+    './js/modules/radar-v126.js?v=257',
+    './js/modules/traffic-alerts.js?v=257',
+    './js/modules/copilot.js?v=257',
+    './js/modules/voice-alert.js?v=257',
+    './js/modules/kitt-voice.js?v=257',
+    './js/android-services.js?v=257',
+    './js/gps-permissions.js?v=257',
+    './js/app.js?v=257',
+    './manifest.json?v=257',
     './assets/icon.svg',
     './assets/icon-192.png',
     './assets/icon-512.png',
@@ -71,7 +71,40 @@ self.addEventListener('activate', event => {
     self.clients.claim();
 });
 
-// Fetch: Firebase y API van a red, estáticos cache-first
+function _fetchWithTimeout(request, timeoutMs = 8000, fetchOpts = {}) {
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+            if (!settled) {
+                settled = true;
+                reject(new Error('Network timeout'));
+            }
+        }, timeoutMs);
+        fetch(request, fetchOpts).then(res => {
+            if (!settled) {
+                settled = true;
+                clearTimeout(timer);
+                resolve(res);
+            }
+        }).catch(err => {
+            if (!settled) {
+                settled = true;
+                clearTimeout(timer);
+                reject(err);
+            }
+        });
+    });
+}
+
+function _isNetworkFirstCoreAsset(request, url) {
+    if (request.mode === 'navigate' || request.destination === 'document') return true;
+    const p = (url.pathname || '').toLowerCase();
+    return p === '/' || p.endsWith('/index.html') || p === '/index.html'
+        || p.endsWith('.html') || p.endsWith('.js') || p.endsWith('.css')
+        || p.endsWith('/manifest.json') || p.endsWith('manifest.json');
+}
+
+// Fetch: Firebase/API/version.json = NetworkOnly; HTML/JS/CSS = NetworkFirst; Media = CacheFirst
 self.addEventListener('fetch', event => {
     const url = new URL(event.request.url);
 
@@ -84,48 +117,51 @@ self.addEventListener('fetch', event => {
         return;
     }
 
-    // Las llamadas a /api/ SIEMPRE van a la red (legacy)
-    if (url.pathname.startsWith('/api/')) {
-        event.respondWith(fetch(event.request));
+    // /api/* y /version.json SIEMPRE van directo a la red sin caché
+    if (url.pathname.startsWith('/api/') || url.pathname === '/version.json' || url.pathname.endsWith('/version.json')) {
+        event.respondWith(fetch(event.request, { cache: 'no-store' }));
         return;
     }
 
-    // Archivos estáticos: cache-first con fallback a red
+    // Código principal (index.html, HTML, JS, CSS, manifest): NetworkFirst (siempre intenta Render primero)
+    if (event.request.method === 'GET' && _isNetworkFirstCoreAsset(event.request, url)) {
+        event.respondWith(
+            _fetchWithTimeout(event.request, 8000, { cache: 'no-cache' }).then(response => {
+                if (response && response.status === 200 && response.type === 'basic') {
+                    const clone = response.clone();
+                    caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone)).catch(() => {});
+                }
+                return response;
+            }).catch(() => {
+                return caches.match(event.request)
+                    .then(res => res || caches.match(url.pathname))
+                    .then(res => {
+                        if (res) return res;
+                        if (event.request.destination === 'document' || event.request.mode === 'navigate') {
+                            return caches.match('./index.html?v=257')
+                                .then(r => r || caches.match('./index.html'))
+                                .then(r => r || caches.match('./'));
+                        }
+                        return new Response('Offline', { status: 503, statusText: 'Service Unavailable' });
+                    });
+            })
+        );
+        return;
+    }
+
+    // Assets multimedia/estáticos (imágenes, íconos, audios): CacheFirst con fallback a red
     event.respondWith(
         caches.match(event.request).then(cached => {
             if (cached) return cached;
 
-            // Promise race manual para timeout de fetch (10 segundos)
-            const fetchPromise = fetch(event.request).then(response => {
-                if (!response || response.status !== 200 || response.type !== 'basic') {
-                    return response;
-                }
-                if (event.request.method === 'GET') {
+            return _fetchWithTimeout(event.request, 10000).then(response => {
+                if (response && response.status === 200 && response.type === 'basic' && event.request.method === 'GET') {
                     const clone = response.clone();
-                    caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
+                    caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone)).catch(() => {});
                 }
                 return response;
             });
-
-            // Evitar esperas infinitas en Android
-            return new Promise((resolve, reject) => {
-                const timeoutId = setTimeout(() => reject(new Error('Timeout')), 10000);
-                fetchPromise.then(res => {
-                    clearTimeout(timeoutId);
-                    resolve(res);
-                }).catch(err => {
-                    clearTimeout(timeoutId);
-                    reject(err);
-                });
-            });
-
         }).catch(() => {
-            // Fallback para navegación
-            if (event.request.destination === 'document' || event.request.mode === 'navigate') {
-                return caches.match('./index.html?v=235')
-                    .then(res => res || caches.match('./index.html'))
-                    .then(res => res || caches.match('./'));
-            }
             return new Response('Offline', { status: 503, statusText: 'Service Unavailable' });
         })
     );
@@ -174,6 +210,13 @@ self.addEventListener('message', event => {
     if (msg.type === 'SKIP_WAITING') {
         console.log('🔄 SW: SKIP_WAITING recibido — activando nueva versión');
         self.skipWaiting();
+        return;
+    }
+
+    if (msg.type === 'CLEAR_ALL_CACHES') {
+        event.waitUntil(
+            caches.keys().then(keys => Promise.all(keys.map(k => caches.delete(k))))
+        );
         return;
     }
 

@@ -1054,7 +1054,7 @@ window.sendLocationToServer = async function(lat, lng, heading, speed, battery, 
 
     // Incluir versión en cada ping de GPS para que nunca aparezca "Sin versión"
     // Si hay NativeServiceBridge (APK nativo), usar su versión real; si no, usar la versión PWA
-    let appVersion = (typeof window !== 'undefined' && window.APP_VERSION) ? ('v' + window.APP_VERSION) : 'v1.2.256'; // fallback PWA
+    let appVersion = (typeof window !== 'undefined' && window.APP_VERSION) ? ('v' + window.APP_VERSION) : 'v1.2.257'; // fallback PWA
     try {
         if (typeof window.NativeServiceBridge !== 'undefined' && window.NativeServiceBridge.getAppVersionName) {
             appVersion = 'v' + window.NativeServiceBridge.getAppVersionName();
