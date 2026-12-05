@@ -206,7 +206,9 @@
         const fleetId = Auth.getFleetId();
         if (!fleetId) return;
 
-        const alertId = `alert_${Date.now()}`;
+        const nowMs = _getServerNow();
+        const alertId = `alert_${nowMs}`;
+        const createdAtAR = _formatHoraAR(nowMs);
         const alertData = {
             id: alertId,
             type: _getAlertType(post.content),
@@ -214,8 +216,11 @@
             lat: coords.lat,
             lng: coords.lng,
             geocodeProvider: coords.provider || 'unified_geocode',
-            timestamp: Date.now(),
-            expiresAt: Date.now() + (60 * 60 * 1000), // 60 minutos
+            timestamp: nowMs,
+            createdAt: new Date(nowMs).toISOString(),
+            createdAtAR,
+            timeZone: 'America/Argentina/Buenos_Aires',
+            expiresAt: nowMs + (60 * 60 * 1000), // 60 minutos
             authorName: post.author_name || 'Comunidad',
             originalPostId: post.id || null,
             confirmations: 0,
@@ -417,393 +422,552 @@
         }
     }
 
-    // Escuchar comando de silencio de emergencia desde el panel /qr
-    if (typeof firebaseDB !== 'undefined') {
+    const ALERT_COVERAGE_RADIUS_METERS = 50000; // 50 km en metros (cobertura Departamento Rosario)
+    let _serverTimeOffsetMs = 0;
+    let _serverOffsetListenerActive = false;
+    let _silenceRef = null;
+    let _fleetAlertsVoiceRef = null;
+    let _bannerTimeout = null;
+    let _hasInitialGlobalSync = false;
+    let _hasInitialFleetSync = false;
+
+    function _getServerNow() {
+        return Date.now() + _serverTimeOffsetMs;
+    }
+
+    function _formatHoraAR(ms) {
         try {
-            firebaseDB.ref('system_commands/silence').on('value', (snap) => {
+            return new Date(Number(ms) || _getServerNow()).toLocaleTimeString('es-AR', {
+                timeZone: 'America/Argentina/Buenos_Aires',
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: false
+            });
+        } catch (_) {
+            const d = new Date(Number(ms) || _getServerNow());
+            return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+        }
+    }
+
+    function _isValidCoord(lat, lng) {
+        const la = Number(lat);
+        const ln = Number(lng);
+        if (isNaN(la) || isNaN(ln)) return false;
+        if (Math.abs(la) < 0.001 && Math.abs(ln) < 0.001) return false;
+        return Math.abs(la) <= 90 && Math.abs(ln) <= 180;
+    }
+
+    function _initServerTimeOffsetListener() {
+        if (_serverOffsetListenerActive || typeof firebaseDB === 'undefined') return;
+        _serverOffsetListenerActive = true;
+        try {
+            firebaseDB.ref('.info/serverTimeOffset').on('value', (snap) => {
+                const offset = Number(snap.val());
+                if (!isNaN(offset)) _serverTimeOffsetMs = offset;
+            }, () => {});
+        } catch (_) {}
+    }
+
+    function _attachSilenceListener() {
+        if (typeof firebaseDB === 'undefined') return;
+        const fid = (typeof Auth !== 'undefined' && typeof Auth.getFleetId === 'function')
+            ? String(Auth.getFleetId() || '').replace(/^fleets\//, '')
+            : '';
+        if (!fid) return;
+        if (_silenceRef) {
+            try { _silenceRef.off('value'); } catch (_) {}
+            _silenceRef = null;
+        }
+        try {
+            _silenceRef = firebaseDB.ref(`fleets/${fid}/system_commands/silence`);
+            _silenceRef.on('value', (snap) => {
                 const val = snap.val();
-                if (val && (Date.now() - val) < 30000) {
-                    console.log('🛑 [EMERGENCIA] Comando de silencio recibido desde panel admin. Deteniendo voz.');
+                if (val && Math.abs(_getServerNow() - Number(val)) < 30000) {
+                    console.log('🛑 [EMERGENCIA] Comando de silencio recibido. Deteniendo voz.');
                     if (typeof window !== 'undefined' && window.speechSynthesis) {
                         window.speechSynthesis.cancel();
                     }
                 }
-            });
-        } catch(e) {}
+            }, () => {});
+        } catch (_) {}
     }
 
     /**
      * Calcula la distancia geodésica en metros entre dos coordenadas (Fórmula de Haversine con R=6371e3 m).
-     * Prohíbe comparaciones directas de grados decimales para radios de proximidad.
+     * Prohíbe comparaciones directas de grados decimales o mezclar km con metros.
      */
     function getDistanceInMeters(lat1, lon1, lat2, lon2) {
-        if (typeof window !== 'undefined' && typeof window.getDistanceInMeters === 'function') {
+        if (typeof window !== 'undefined' && typeof window.getDistanceInMeters === 'function' && window.getDistanceInMeters !== getDistanceInMeters) {
             return window.getDistanceInMeters(lat1, lon1, lat2, lon2);
         }
-        if (lat1 === null || lon1 === null || lat2 === null || lon2 === null ||
-            isNaN(lat1) || isNaN(lon1) || isNaN(lat2) || isNaN(lon2)) {
+        const nLat1 = Number(lat1);
+        const nLon1 = Number(lon1);
+        const nLat2 = Number(lat2);
+        const nLon2 = Number(lon2);
+        if (isNaN(nLat1) || isNaN(nLon1) || isNaN(nLat2) || isNaN(nLon2)) {
             return Infinity;
         }
-        const R = 6371e3;
+        const R = 6371e3; // Radio terrestre en metros (6.371.000 m)
         const toRad = Math.PI / 180;
-        const dLat = (lat2 - lat1) * toRad;
-        const dLon = (lon2 - lon1) * toRad;
-        const phi1 = lat1 * toRad;
-        const phi2 = lat2 * toRad;
+        const dLat = (nLat2 - nLat1) * toRad;
+        const dLon = (nLon2 - nLon1) * toRad;
+        const phi1 = nLat1 * toRad;
+        const phi2 = nLat2 * toRad;
         const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
                   Math.cos(phi1) * Math.cos(phi2) *
                   Math.sin(dLon / 2) * Math.sin(dLon / 2);
         return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
     }
 
-    /**
-     * Inicia la escucha de alertas de tráfico para anuncios globales por voz.
-     * Escucha el nodo GLOBAL — funciona para TODOS los celulares con la app,
-     * independientemente de si el usuario está logueado o a qué flota pertenece.
-     */
-    function startGlobalVoiceListener(force = false) {
-        if (typeof firebaseDB === 'undefined') return;
+    function showOperativeAlertBanner(alert, distMeters = null) {
+        if (typeof document === 'undefined' || !document.body || !alert) return;
+        const alertId = alert.id || '';
+        const typeMeta = {
+            police:     { icon: '🚔', title: 'OPERATIVO POLICIAL', color: '#3b82f6' },
+            checkpoint: { icon: '🚧', title: 'OPERATIVO / CONTROL', color: '#f59e0b' },
+            municipal:  { icon: '🦊', title: 'INSPECTOR MUNICIPAL', color: '#10b981' },
+            radar:      { icon: '📷', title: 'RADAR / FOTOMULTA', color: '#eab308' },
+            helicopter: { icon: '🚁', title: 'HELICÓPTERO SANITARIO', color: '#10b981' },
+            ambulance:  { icon: '🚑', title: 'AMBULANCIA EN VÍA', color: '#ef4444' },
+            firetruck:  { icon: '🚒', title: 'BOMBEROS EN VÍA', color: '#dc2626' },
+            accident:   { icon: '💥', title: 'ACCIDENTE VIAL', color: '#ef4444' },
+            traffic:    { icon: '🚗', title: 'TRÁNSITO DEMORADO', color: '#f97316' },
+            warning:    { icon: '⚠️', title: 'ALERTA DE OPERATIVO', color: '#ef4444' }
+        };
+        const meta = typeMeta[alert.type] || typeMeta.warning;
+        const distLabel = (typeof distMeters === 'number' && isFinite(distMeters) && distMeters > 0)
+            ? (distMeters >= 1000 ? ` • a ${(distMeters / 1000).toFixed(1).replace('.', ',')} km` : ` • a ${Math.round(distMeters)} m`)
+            : '';
+        const horaAR = alert.timestamp ? _formatHoraAR(alert.timestamp) : _formatHoraAR(_getServerNow());
+        const loc = alert.location || 'Ubicación reportada';
+        const desc = alert.description || alert.originalText || '';
 
-        // Asegurar que la base de datos está online (por si venimos de un estado offline)
+        let banner = document.getElementById('operative-live-banner');
+        if (!banner) {
+            banner = document.createElement('div');
+            banner.id = 'operative-live-banner';
+            banner.style.cssText = [
+                'position:fixed',
+                'top:12px',
+                'left:50%',
+                'transform:translateX(-50%)',
+                'z-index:2147483640',
+                'width:min(94vw,460px)',
+                'border-radius:14px',
+                'padding:14px 16px',
+                'background:linear-gradient(135deg,#0f172a,#1e293b)',
+                'color:#f8fafc',
+                'box-shadow:0 14px 36px rgba(0,0,0,0.55)',
+                'font-family:Inter,system-ui,sans-serif',
+                'animation:fadeIn .25s ease'
+            ].join(';');
+            document.body.appendChild(banner);
+        }
+        banner.style.border = `2px solid ${meta.color}`;
+        banner.innerHTML = `
+            <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:10px;">
+                <div style="display:flex; align-items:center; gap:8px;">
+                    <span style="font-size:24px; line-height:1;">${meta.icon}</span>
+                    <div>
+                        <div style="font-size:12px; font-weight:900; letter-spacing:0.6px; color:${meta.color};">${meta.title}${distLabel}</div>
+                        <div style="font-size:11px; color:#94a3b8;">🕒 ${horaAR} hs (AR)</div>
+                    </div>
+                </div>
+                <button type="button" onclick="document.getElementById('operative-live-banner')?.remove()" style="background:rgba(255,255,255,0.1); border:none; color:#cbd5e1; border-radius:8px; width:28px; height:28px; cursor:pointer; font-weight:800;">✕</button>
+            </div>
+            <div style="margin-top:8px; font-size:15px; font-weight:800; color:#ffffff; line-height:1.3;">📍 ${loc}</div>
+            ${desc && desc !== loc ? `<div style="margin-top:4px; font-size:12px; color:#cbd5e1; line-height:1.35;">${String(desc).slice(0, 140)}</div>` : ''}
+            <div style="display:flex; gap:8px; margin-top:10px;">
+                <button type="button" id="operativeBannerMapBtn" style="flex:1; padding:8px 10px; border:none; border-radius:8px; background:${meta.color}; color:#fff; font-weight:800; font-size:12px; cursor:pointer;">🗺️ Ver Mapa</button>
+                <button type="button" id="operativeBannerSpeakBtn" style="padding:8px 12px; border:1px solid rgba(255,255,255,0.22); border-radius:8px; background:rgba(255,255,255,0.08); color:#f8fafc; font-weight:700; font-size:12px; cursor:pointer;">🔊 Escuchar</button>
+            </div>
+        `;
+        const mapBtn = document.getElementById('operativeBannerMapBtn');
+        if (mapBtn) {
+            mapBtn.onclick = () => {
+                banner.remove();
+                if (typeof Router !== 'undefined' && typeof Router.navigate === 'function') {
+                    Router.navigate('gps');
+                }
+            };
+        }
+        const spkBtn = document.getElementById('operativeBannerSpeakBtn');
+        if (spkBtn) {
+            spkBtn.onclick = () => speakAlert(alert.type, alert.location, alert.originalText || alert.description || '');
+        }
+        if (_bannerTimeout) clearTimeout(_bannerTimeout);
+        _bannerTimeout = setTimeout(() => {
+            const el = document.getElementById('operative-live-banner');
+            if (el && el.parentNode) el.parentNode.removeChild(el);
+        }, 18000);
+    }
+
+    function _notifyBrowserIfBackground(alert, locDesc) {
+        if (typeof document === 'undefined' || document.visibilityState === 'visible') return;
+        if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+        const title = `🚨 Operativo en ${locDesc || 'tu zona'}`;
+        const body = alert.description || alert.originalText || 'Alerta activa en Punto Alertas';
         try {
-            firebase.database().goOnline();
-            console.log('📡 [VOZ-GLOBAL] goOnline() llamado para asegurar conexión.');
-        } catch (e) {
-            console.warn('📡 [VOZ-GLOBAL] Error en goOnline():', e);
+            if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker) {
+                navigator.serviceWorker.getRegistration().then((reg) => {
+                    if (reg && typeof reg.showNotification === 'function') {
+                        reg.showNotification(title, {
+                            body,
+                            icon: './assets/icon-192.png',
+                            badge: './assets/icon-192.png',
+                            tag: `operative-${alert.id || Date.now()}`,
+                            requireInteraction: true,
+                            data: { url: '/' }
+                        }).catch(() => {});
+                    }
+                }).catch(() => {});
+                return;
+            }
+            new Notification(title, { body, icon: './assets/icon-192.png' });
+        } catch (_) {}
+    }
+
+    function _evaluateAlertEligibility(alert, opts = {}) {
+        const serverNow = (typeof opts.serverNow === 'number') ? opts.serverNow : _getServerNow();
+        if (!alert || String(alert.status || '').toLowerCase() !== 'active') {
+            return { eligible: false, reason: 'inactive' };
+        }
+        const alertLat = parseFloat(alert.lat);
+        const alertLng = parseFloat(alert.lng);
+        if (!_isValidCoord(alertLat, alertLng)) {
+            return { eligible: false, reason: 'invalid_coords' };
+        }
+        if (alert.expiresAt && Number(alert.expiresAt) <= serverNow) {
+            return { eligible: false, reason: 'expired' };
+        }
+        const ts = Number(alert.timestamp) || 0;
+        const ageMs = ts > 0 ? (serverNow - ts) : 0;
+        const startWithOffset = _appStartTime + _serverTimeOffsetMs;
+        const isRecent = !ts || (ageMs >= -120000 && ageMs <= 10 * 60 * 1000) || ts >= (startWithOffset - 30000);
+        if (!isRecent) {
+            return { eligible: false, reason: 'historical' };
         }
 
-        // Si ya estamos escuchando el nodo global y no forzamos re-registro, no hacer nada
-        if (_activeFleetId === '__GLOBAL__' && !force) {
-            console.log(`📡 [VOZ-GLOBAL] Ya escuchando nodo global_traffic_alerts y goOnline ejecutado`);
+        const curPos = opts.curPos !== undefined ? opts.curPos : (
+            (typeof CopilotModule !== 'undefined' && typeof CopilotModule.getLastPosition === 'function')
+                ? CopilotModule.getLastPosition()
+                : (typeof window !== 'undefined' && window._cachedGpsPosition ? window._cachedGpsPosition : null)
+        );
+        const isOwner = opts.isOwner !== undefined ? opts.isOwner : (typeof Auth !== 'undefined' && typeof Auth.isOwner === 'function' && Auth.isOwner());
+        const isWebDesktop = opts.isWebDesktop !== undefined ? opts.isWebDesktop : (typeof window !== 'undefined' && (window.innerWidth > 768 || !window.Capacitor?.isNativePlatform?.()));
+
+        let distMeters = null;
+        if (curPos && _isValidCoord(curPos.lat, curPos.lng)) {
+            distMeters = getDistanceInMeters(curPos.lat, curPos.lng, alertLat, alertLng);
+            if (distMeters > ALERT_COVERAGE_RADIUS_METERS && !isOwner && !isWebDesktop) {
+                return { eligible: false, reason: 'out_of_range', distMeters };
+            }
+        }
+        return { eligible: true, distMeters, serverNow };
+    }
+
+    function _playAlertSoundOrSpeech(alert, alertId) {
+        if (localStorage.getItem('radarVoice') === 'off') {
+            console.log('🔇 [VOZ-GLOBAL] Alerta recibida pero silenciada por el usuario (radarVoice=off).');
+            return;
+        }
+        // Si Android nativo está activo, LocationTrackingService maneja AudioFocus y floating overlay
+        const isNativeAndroid = Boolean(window.NativeServiceBridge || (typeof AndroidServices !== 'undefined' && AndroidServices.isNative));
+        if (isNativeAndroid) {
+            console.log('ℹ️ [VOZ-GLOBAL] Android nativo activo: audio nativo gestionado por LocationTrackingService.');
             return;
         }
 
-        // Si estábamos escuchando, apagar el listener anterior
-        if (_activeVoiceRef) {
-            console.log(`📡 [VOZ-GLOBAL] Restableciendo listener. Apagando anterior...`);
-            try {
-                _activeVoiceRef.off('child_added');
-            } catch(e) {
-                console.warn('Error apagando listener anterior:', e);
+        if (alert.audioUrl) {
+            const audioKey = String(alert.audioUrl);
+            const nowAudio = Date.now();
+            if (audioKey === _lastPlayedAudioKey && (nowAudio - _lastPlayedAudioTime < 5000)) {
+                return;
             }
+            _lastPlayedAudioTime = nowAudio;
+            _lastPlayedAudioKey = audioKey;
+
+            const serverUrl = _resolveGeocodeApiBase();
+            const fullAudioUrl = (alert.audioUrl.startsWith('http') || alert.audioUrl.startsWith('data:'))
+                ? alert.audioUrl
+                : `${serverUrl}${alert.audioUrl.startsWith('/') ? '' : '/'}${alert.audioUrl}`;
+            console.log(`🎵 [AUDIO-ORIGINAL] Intentando reproducir audio de alerta: ${fullAudioUrl}`);
+
+            let audioPlayed = false;
+            let fallbackTriggered = false;
+            const audio = new Audio();
+            const volPercent = parseInt(localStorage.getItem('radarVolumePercent') || '85', 10);
+            audio.volume = Math.max(0.1, Math.min(1.0, volPercent / 100.0));
+
+            const triggerFallback = () => {
+                if (fallbackTriggered) return;
+                fallbackTriggered = true;
+                try { audio.pause(); audio.src = ''; } catch (_) {}
+                speakAlert(alert.type, alert.location, alert.originalText);
+            };
+            const fallbackTimeout = setTimeout(() => { if (!audioPlayed) triggerFallback(); }, 4000);
+
+            try {
+                audio.src = fullAudioUrl;
+                audio.preload = 'auto';
+                audio.onplay = () => {
+                    audioPlayed = true;
+                    clearTimeout(fallbackTimeout);
+                    window._lastPlayedAudioAlertId = alertId;
+                };
+                audio.onerror = () => {
+                    clearTimeout(fallbackTimeout);
+                    triggerFallback();
+                };
+                audio.onended = () => {
+                    const btn = alertId ? document.getElementById('play-btn-' + alertId) : null;
+                    if (btn) btn.innerHTML = '▶️ Escuchar Audio';
+                };
+                const playPromise = (typeof window.playAudioWithBoost === 'function')
+                    ? window.playAudioWithBoost(audio, 3.0)
+                    : audio.play();
+                playPromise.then(() => {
+                    audioPlayed = true;
+                    clearTimeout(fallbackTimeout);
+                }).catch(() => {});
+            } catch (_) {
+                clearTimeout(fallbackTimeout);
+                triggerFallback();
+            }
+        } else {
+            speakAlert(alert.type, alert.location, alert.originalText || alert.description || '');
+        }
+    }
+
+    function _handleIncomingAlert(rawAlert, fallbackKey, opts = {}) {
+        if (!rawAlert || typeof rawAlert !== 'object') return false;
+        const alertId = rawAlert.id || fallbackKey;
+        const alert = { ...rawAlert, id: alertId };
+        const locDesc = alert.location || alert.description || alert.originalText || '';
+
+        const evalRes = _evaluateAlertEligibility(alert);
+        if (!evalRes.eligible) {
+            if (evalRes.reason === 'historical' || evalRes.reason === 'expired') {
+                if (alertId) _markAlertAsSpoken(alertId, locDesc);
+            }
+            return false;
         }
 
-        console.log(`📡 [VOZ-GLOBAL] Conectado a global_traffic_alerts. Todos los alertas llegarán a este dispositivo.`);
-        const alertRef = firebaseDB.ref(`global_traffic_alerts`);
+        // Notificar una sola vez a callbacks de UI (mapas, dashboards) solo si es activa y vigente
+        _newAlertCallbacks.forEach(cb => {
+            try { cb(alert); } catch(e) { console.error('Error en callback de nueva alerta:', e); }
+        });
+
+        // Filtro de autor (no repetir alerta propia)
+        try {
+            const currentUser = (typeof Auth !== 'undefined') ? Auth.getUser() : null;
+            if (currentUser && alert.authorName && currentUser.name) {
+                if (alert.authorName.trim().toLowerCase() === currentUser.name.trim().toLowerCase()) {
+                    if (alertId) _markAlertAsSpoken(alertId, locDesc);
+                    return false;
+                }
+            }
+        } catch (_) {}
+
+        // Deduplicación / cooldown 15 min
+        if (alertId && _isAlertAlreadySpoken(alertId, locDesc)) {
+            return false;
+        }
+        if (alertId) _markAlertAsSpoken(alertId, locDesc);
+
+        console.log(`📢 [VOZ-GLOBAL] Operativo activo confirmado:`, alert.type, locDesc, evalRes.distMeters !== null ? `(${Math.round(evalRes.distMeters)}m)` : '(base)');
+
+        if (opts.allowBanner !== false) {
+            showOperativeAlertBanner(alert, evalRes.distMeters);
+            _notifyBrowserIfBackground(alert, locDesc);
+        }
+        _playAlertSoundOrSpeech(alert, alertId);
+        return true;
+    }
+
+    /**
+     * Inicia la escucha de alertas de tráfico para anuncios globales por voz + banner en vivo.
+     */
+    function startGlobalVoiceListener(force = false) {
+        if (typeof firebaseDB === 'undefined') return;
+        _initServerTimeOffsetListener();
+        _attachSilenceListener();
+
+        try {
+            firebase.database().goOnline();
+        } catch (e) {}
+
+        if (_activeFleetId === '__GLOBAL__' && !force) {
+            return;
+        }
+
+        if (_activeVoiceRef) {
+            try { _activeVoiceRef.off('child_added'); } catch (_) {}
+        }
+        if (_fleetAlertsVoiceRef) {
+            try { _fleetAlertsVoiceRef.off('child_added'); } catch (_) {}
+            _fleetAlertsVoiceRef = null;
+        }
+
+        console.log(`📡 [VOZ-GLOBAL] Conectando listeners en tiempo real (global + flota)...`);
+        _hasInitialGlobalSync = false;
+        const alertRef = firebaseDB.ref('global_traffic_alerts').limitToLast(25);
         _activeFleetId = '__GLOBAL__';
         _activeVoiceRef = alertRef;
 
         _activeVoiceCallback = (snap) => {
-            const alert = snap.val();
-            if (!alert || alert.status !== 'active') return;
-
-            const alertId = alert.id || snap.key;
-            const locDesc = alert.location || alert.description || alert.originalText || '';
-
-            // Notificar a los callbacks registrados de UI (mapas, listas de alerta)
-            _newAlertCallbacks.forEach(cb => {
-                try { cb(alert); } catch(e) { console.error('Error en callback de nueva alerta:', e); }
-            });
-
-            // FILTRO DE AUTOR: Si el conductor actual es quien envió la alerta, no auto-repetírsela
-            try {
-                const currentUser = (typeof Auth !== 'undefined') ? Auth.getUser() : null;
-                if (currentUser && alert.authorName && currentUser.name) {
-                    if (alert.authorName.trim().toLowerCase() === currentUser.name.trim().toLowerCase()) {
-                        console.log(`🔇 [VOZ-GLOBAL] Alerta propia creada por el usuario (${alert.authorName}). Omitiendo.`);
-                        if (alertId) _markAlertAsSpoken(alertId, locDesc);
-                        return;
-                    }
-                }
-            } catch (e) {}
-
-            // FILTRO 1: Evitar recitar el historial acumulado. Solo evaluar alertas muy recientes
-            const timeDiff = alert.timestamp ? Math.abs(Date.now() - alert.timestamp) : 0;
-            const isVeryRecent = alert.timestamp && (timeDiff < 180000 || alert.timestamp >= _appStartTime - 10000);
-            if (alert.timestamp && alert.timestamp < _appStartTime && !isVeryRecent) {
-                if (alertId) _markAlertAsSpoken(alertId, locDesc);
-                return; 
-            }
-
-            // FILTRO 2: Si por algún desfase horario la alerta ya expiró, silenciarla.
-            if (alert.expiresAt && alert.expiresAt < Date.now()) {
-                if (alertId) _markAlertAsSpoken(alertId, locDesc);
-                return;
-            }
-
-            // FILTRO 3: COBERTURA TOTAL DEPARTAMENTO ROSARIO Y LOCALIDADES VECINAS (50 KM)
-            // Permite a los choferes conocer TODOS los operativos de la región en tiempo real
-            // para decidir estratégicamente si aceptar o rechazar ofertas de viajes en Uber/DiDi.
-            const isOwner = (typeof Auth !== 'undefined' && typeof Auth.isOwner === 'function' && Auth.isOwner());
-            const isWebDesktop = (typeof window !== 'undefined' && (window.innerWidth > 768 || !window.Capacitor?.isNativePlatform?.()));
-
-            const curPos = (typeof CopilotModule !== 'undefined' && typeof CopilotModule.getLastPosition === 'function')
-                ? CopilotModule.getLastPosition()
-                : (typeof window !== 'undefined' && window._cachedGpsPosition ? window._cachedGpsPosition : null);
-
-            let distDept = null;
-            // Si el chofer cuenta con posición GPS, validar que el evento esté dentro del área del Departamento Rosario (50 km)
-            if (curPos && curPos.lat && curPos.lng) {
-                const alertLat = parseFloat(alert.lat);
-                const alertLng = parseFloat(alert.lng);
-                if (!isNaN(alertLat) && !isNaN(alertLng)) {
-                    const distDept = getDistanceInMeters(curPos.lat, curPos.lng, alertLat, alertLng);
-                    // 50.000 metros (50 km) cubre todo el departamento Rosario y ciudades vecinas:
-                    // Rosario, Funes, Roldán, San Lorenzo, Capitán Bermúdez, Granadero Baigorria, Pérez, VGG, Alvear, Pueblo Esther, Arroyo Seco.
-                    if (distDept > 50000 && !isOwner && !isWebDesktop) {
-                        console.log(`📍 [VOZ-GLOBAL] Alerta fuera del Departamento Rosario (${Math.round(distDept)}m > 50km). Lugar: ${locDesc}`);
-                        return;
-                    }
-                    console.log(`📢 [VOZ-GLOBAL] Alerta en radio Departamento Rosario (${Math.round(distDept)}m <= 50km): ${locDesc}`);
-                }
-            } else {
-                console.log(`📢 [VOZ-GLOBAL] Alerta recibida (sin GPS preciso o modo base/escritorio): ${locDesc}`);
-            }
-
-            // FILTRO 4: COOLDOWN Y DESDUPLICACIÓN (15 minutos)
-            if (alertId && _isAlertAlreadySpoken(alertId, locDesc)) {
-                console.log(`🔇 [VOZ-GLOBAL] Alerta ya reproducida en cooldown (${alertId} / "${locDesc}"). Omitiendo.`);
-                return;
-            }
-
-            if (alertId) {
-                _markAlertAsSpoken(alertId, locDesc);
-            }
-
-            // FILTRO DE SILENCIO: Si el usuario silenció las alertas (radarVoice=off)
-            if (localStorage.getItem('radarVoice') === 'off') {
-                console.log('🔇 [VOZ-GLOBAL] Alerta recibida pero silenciada por el usuario (radarVoice=off).');
-                return;
-            }
-
-            console.log(`🔊 [GLOBAL VOICE] Alerta confirmada:`, alert.type, alert.location, distDept !== null ? `(${Math.round(distDept)}m)` : '(modo base/flota)');
-
-            // Si la app está ejecutándose en Android nativo, LocationTrackingService ya gestiona
-            // el audio con AudioFocus. Omitir reproducción duplicada desde WebView.
-            const isNativeAndroid = Boolean(window.NativeServiceBridge || (typeof AndroidServices !== 'undefined' && AndroidServices.isNative));
-            if (isNativeAndroid) {
-                console.log('ℹ️ [VOZ-GLOBAL] Android nativo activo: audio gestionado por LocationTrackingService. Omitiendo duplicado en WebView.');
-                return;
-            }
-
-            // Cooldown de audio en Web (< 5s)
-            if (alert.audioUrl) {
-                const audioKey = String(alert.audioUrl);
-                const nowAudio = Date.now();
-                if (audioKey === _lastPlayedAudioKey && (nowAudio - _lastPlayedAudioTime < 5000)) {
-                    console.log(`🔇 [VOZ-GLOBAL] Audio en cooldown (${audioKey}). Omitiendo duplicado.`);
-                    return;
-                }
-                _lastPlayedAudioTime = nowAudio;
-                _lastPlayedAudioKey = audioKey;
-            }
-
-            // Si la alerta tiene un audio original de WhatsApp o audio generado, reproducirlo tal cual (sin TTS)
-            if (alert.audioUrl) {
-                const serverUrl = 'https://fleetadmin-web-nueva.onrender.com';
-                const fullAudioUrl = (alert.audioUrl.startsWith('http') || alert.audioUrl.startsWith('data:'))
-                    ? alert.audioUrl 
-                    : `${serverUrl}${alert.audioUrl.startsWith('/') ? '' : '/'}${alert.audioUrl}`;
-                console.log(`🎵 [AUDIO-ORIGINAL] Intentando reproducir audio de alerta: ${fullAudioUrl}`);
-                
-                const fallbackText = alert.originalText || alert.location || 'Alerta de tránsito';
-
-                // Prioridad 1: Delegar al servicio Android nativo (soporta segundo plano y audio focus de navegación)
-                if (typeof AndroidServices !== 'undefined' && typeof AndroidServices.playAudio === 'function') {
-                    try {
-                        AndroidServices.playAudio(fullAudioUrl, fallbackText);
-                        console.log('🎵 [AUDIO-ORIGINAL] Delegado con éxito a AndroidServices.playAudio nativo');
-                        return;
-                    } catch(e) {
-                        console.warn('⚠️ Error delegando a AndroidServices.playAudio:', e);
-                    }
-                }
-                if (window.NativeServiceBridge && typeof window.NativeServiceBridge.playAudio === 'function') {
-                    try {
-                        window.NativeServiceBridge.playAudio(fullAudioUrl, fallbackText);
-                        console.log('🎵 [AUDIO-ORIGINAL] Delegado con éxito a NativeServiceBridge.playAudio nativo');
-                        return;
-                    } catch(e) {
-                        console.warn('⚠️ Error delegando a NativeServiceBridge.playAudio:', e);
-                    }
-                }
-
-                let audioPlayed = false;
-                let fallbackTriggered = false;
-
-                const audio = new Audio();
-                const volPercent = parseInt(localStorage.getItem('radarVolumePercent') || '85', 10);
-                audio.volume = Math.max(0.1, Math.min(1.0, volPercent / 100.0));
-
-                const triggerFallback = () => {
-                    if (fallbackTriggered) return;
-                    fallbackTriggered = true;
-                    console.warn('⚠️ [AUDIO-FALLBACK] El audio de la alerta falló o fue bloqueado. Usando Text-To-Speech local.');
-                    try {
-                        audio.pause();
-                        audio.src = '';
-                    } catch (e) {}
-                    speakAlert(alert.type, alert.location, alert.originalText);
-                };
-
-                // Si no se reproduce tras 4 segundos, activar fallback de voz
-                const fallbackTimeout = setTimeout(() => {
-                    if (!audioPlayed) {
-                        triggerFallback();
-                    }
-                }, 4000);
-
-                try {
-                    // Evitar crossOrigin='anonymous' en Firebase Storage para prevenir bloqueos CORS en GET
-                    audio.src = fullAudioUrl;
-                    audio.preload = 'auto';
-
-                    audio.onplay = () => {
-                        audioPlayed = true;
-                        clearTimeout(fallbackTimeout);
-                        window._lastPlayedAudioAlertId = alertId;
-                        const btn = alertId ? document.getElementById('play-btn-' + alertId) : null;
-                        if (btn) btn.innerHTML = '🔊 Reproduciendo...';
-                    };
-
-                    audio.onerror = (err) => {
-                        console.error('❌ [AUDIO-ORIGINAL] Error cargando el archivo de audio:', err);
-                        clearTimeout(fallbackTimeout);
-                        triggerFallback();
-                    };
-
-                    audio.onended = () => {
-                        console.log('🎵 [AUDIO-ORIGINAL] Reproducción finalizada exitosamente.');
-                        const btn = alertId ? document.getElementById('play-btn-' + alertId) : null;
-                        if (btn) btn.innerHTML = '▶️ Escuchar Audio';
-                    };
-
-                    const playPromise = (typeof window.playAudioWithBoost === 'function')
-                        ? window.playAudioWithBoost(audio, 3.0)
-                        : audio.play();
-
-                    // Intentar reproducir directamente
-                    playPromise
-                        .then(() => {
-                            audioPlayed = true;
-                            clearTimeout(fallbackTimeout);
-                            console.log('🎵 [AUDIO-ORIGINAL] Reproducción iniciada directamente.');
-                        })
-                        .catch(audioErr => {
-                            console.warn('⚠️ [AUDIO-ORIGINAL] Play directo falló, esperando evento canplay...', audioErr.message);
-                                if (audioErr && (audioErr.name === 'NotAllowedError' || audioErr.name === 'NotSupportedError')) {
-                                    if (typeof window.showAudioUnlockBanner === 'function') window.showAudioUnlockBanner();
-                                }
-                        });
-
-                    // Evento canplay para móviles
-                    audio.addEventListener('canplay', () => {
-                        if (!audioPlayed) {
-                            const canPlayPromise = (typeof window.playAudioWithBoost === 'function')
-                                ? window.playAudioWithBoost(audio, 3.0)
-                                : audio.play();
-
-                            canPlayPromise
-                                .then(() => {
-                                    audioPlayed = true;
-                                    clearTimeout(fallbackTimeout);
-                                    console.log('🎵 [AUDIO-ORIGINAL] Reproducción iniciada en evento canplay.');
-                                })
-                                .catch(err => {
-                                    console.error('❌ [AUDIO-ORIGINAL] Error en canplay:', err.message);
-                                });
-                        }
-                    });
-
-                } catch (audioEx) {
-                    console.error('❌ [AUDIO-ORIGINAL] Error al instanciar o reproducir audio:', audioEx.message);
-                    clearTimeout(fallbackTimeout);
-                    triggerFallback();
-                }
-            } else {
-                speakAlert(alert.type, alert.location, alert.originalText);
-            }
-
-            // Notificar a los callbacks registrados
-            _newAlertCallbacks.forEach(cb => {
-                try { cb(alert); } catch(e) { console.error('Error en callback de nueva alerta:', e); }
-            });
+            _handleIncomingAlert(snap.val(), snap.key, { allowBanner: true });
         };
 
-        // Escucha absoluta basada en Timestamps en tiempo real (100% libre de Race Conditions)
         alertRef.on('child_added', _activeVoiceCallback, (error) => {
-            console.error('❌ [VOZ-GLOBAL] Error en listener de Firebase global_traffic_alerts:', error);
+            console.error('❌ [VOZ-GLOBAL] Error en listener global_traffic_alerts:', error);
         });
+        alertRef.once('value').then(() => { _hasInitialGlobalSync = true; }).catch(() => { _hasInitialGlobalSync = true; });
+
+        const fid = (typeof Auth !== 'undefined' && typeof Auth.getFleetId === 'function')
+            ? String(Auth.getFleetId() || '').replace(/^fleets\//, '')
+            : '';
+        if (fid) {
+            _hasInitialFleetSync = false;
+            _fleetAlertsVoiceRef = firebaseDB.ref(`fleets/${fid}/traffic_alerts`).limitToLast(25);
+            _fleetAlertsVoiceRef.on('child_added', (snap) => {
+                _handleIncomingAlert(snap.val(), snap.key, { allowBanner: true });
+            }, () => {});
+            _fleetAlertsVoiceRef.once('value').then(() => { _hasInitialFleetSync = true; }).catch(() => { _hasInitialFleetSync = true; });
+        }
+    }
+
+    async function syncActiveAlertsNow({ reconnect = true, announceRecent = true } = {}) {
+        try {
+            if (typeof firebase !== 'undefined' && firebase.database) {
+                firebase.database().goOnline();
+            }
+        } catch (_) {}
+        if (reconnect) {
+            startGlobalVoiceListener(true);
+        }
+        if (typeof fetch !== 'function') return [];
+
+        try {
+            const fid = (typeof Auth !== 'undefined' && typeof Auth.getFleetId === 'function')
+                ? String(Auth.getFleetId() || '').replace(/^fleets\//, '')
+                : '';
+            const apiBase = _resolveGeocodeApiBase();
+            const qs = new URLSearchParams({ t: String(Date.now()) });
+            if (fid) qs.set('fleetId', fid);
+
+            const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 6000) : null;
+            const resp = await fetch(`${apiBase}/api/alerts/active?${qs.toString()}`, {
+                cache: 'no-store',
+                signal: ctrl ? ctrl.signal : undefined
+            });
+            if (timer) clearTimeout(timer);
+            if (!resp || !resp.ok) return [];
+
+            const json = await resp.json().catch(() => null);
+            if (!json || !json.ok) return [];
+            if (Number(json.serverTimeMs) > 0) {
+                _serverTimeOffsetMs = Number(json.serverTimeMs) - Date.now();
+            }
+            const alerts = Array.isArray(json.alerts) ? json.alerts : [];
+            if (announceRecent) {
+                for (const a of alerts) {
+                    _handleIncomingAlert(a, a.id, { allowBanner: true, isCatchUp: true });
+                }
+            }
+            return alerts;
+        } catch (err) {
+            console.warn('⚠️ [TrafficAlerts] Error en syncActiveAlertsNow:', err && err.message ? err.message : err);
+            return [];
+        }
     }
 
     /**
-     * Listener para monitorear nuevos posts de comunidad.
+     * Listener para monitorear nuevos posts de comunidad y operativos.
      */
     function init() {
         if (_initialized) {
-            // Si ya se inicializó, solo aseguramos que el listener de voz esté activo/actualizado
             startGlobalVoiceListener(true);
+            syncActiveAlertsNow({ reconnect: false, announceRecent: true }).catch(() => {});
             return;
         }
         _initialized = true;
 
         console.log('📡 TrafficAlerts: Iniciando monitoreo de comunidad y voz global...');
-        
         if (typeof firebaseDB === 'undefined') return;
 
-        // Asegurar base de datos online
         try {
             firebase.database().goOnline();
-        } catch(e) {}
+        } catch (e) {}
 
-        // 1. Escuchar nuevos posts de comunidad (existente)
         if (_postsRef) {
-            try { _postsRef.off('child_added'); } catch(e) {}
+            try { _postsRef.off('child_added'); } catch (e) {}
         }
         _postsRef = firebaseDB.ref('community_posts').limitToLast(5);
-        const postsRef = _postsRef;
-        postsRef.on('child_added', (snapshot) => {
+        _postsRef.on('child_added', (snapshot) => {
             const post = snapshot.val();
             if (!post) return;
-
             const postTime = post.created_at ? new Date(post.created_at).getTime() : Date.now();
-            if (Date.now() - postTime > 600000) return;
-
+            if (_getServerNow() - postTime > 600000) return;
             processPost({ ...post, id: snapshot.key });
         }, (error) => {
             console.warn('⚠️ [TrafficAlerts] Error escuchando community_posts:', error);
         });
 
-        // 2. Escuchar alertas de tráfico de la flota para voz global
         startGlobalVoiceListener(true);
+        syncActiveAlertsNow({ reconnect: false, announceRecent: true }).catch(() => {});
     }
 
     function onNewAlert(callback) {
         if (typeof callback === 'function') {
-            // v192 FIX: Evitar acumulación de callbacks duplicados (memory leak + alertas dobles)
-            // Si el mismo callback ya está registrado, no lo agregamos de nuevo
             if (!_newAlertCallbacks.includes(callback)) {
                 _newAlertCallbacks.push(callback);
             }
-            // Limitar a máximo 10 callbacks para evitar fugas de memoria extremas
             if (_newAlertCallbacks.length > 10) {
                 _newAlertCallbacks = _newAlertCallbacks.slice(-10);
             }
         }
     }
 
-    async function getLastAlerts(limit = 3) {
-        if (typeof firebaseDB === 'undefined') return [];
-        try {
-            const snap = await firebaseDB.ref('global_traffic_alerts').limitToLast(limit).once('value');
-            const val = snap.val();
-            if (!val) return [];
-            return Object.values(val).sort((a, b) => b.timestamp - a.timestamp);
-        } catch (e) {
-            console.warn('Error fetching last alerts:', e);
-            return [];
+    async function getLastAlerts(limit = 5) {
+        if (typeof firebaseDB !== 'undefined') {
+            try {
+                const snap = await firebaseDB.ref('global_traffic_alerts').limitToLast(limit * 3).once('value');
+                const val = snap.val();
+                if (val) {
+                    const now = _getServerNow();
+                    const active = Object.values(val)
+                        .filter(a => a && a.status === 'active' && (!a.expiresAt || Number(a.expiresAt) > now))
+                        .sort((a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0));
+                    if (active.length > 0) return active.slice(0, limit);
+                }
+            } catch (e) {
+                console.warn('Error fetching last alerts from RTDB:', e);
+            }
         }
+        const fromApi = await syncActiveAlertsNow({ reconnect: false, announceRecent: false });
+        return fromApi.slice(0, limit);
     }
 
-    return { init, processPost, geocodeIntersection, normalizeRosarioStreets, speakAlert, startGlobalVoiceListener, onNewAlert, getLastAlerts };
+    return {
+        init,
+        processPost,
+        geocodeIntersection,
+        normalizeRosarioStreets,
+        speakAlert,
+        startGlobalVoiceListener,
+        syncActiveAlertsNow,
+        showOperativeAlertBanner,
+        getDistanceInMeters,
+        onNewAlert,
+        getLastAlerts,
+        _debug: {
+            getServerNow: _getServerNow,
+            setServerTimeOffset: (ms) => { _serverTimeOffsetMs = Number(ms) || 0; },
+            evaluateAlertEligibility: _evaluateAlertEligibility,
+            handleIncomingAlert: _handleIncomingAlert,
+            isValidCoord: _isValidCoord
+        }
+    };
 })();

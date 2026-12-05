@@ -242,6 +242,9 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
     private DatabaseReference remoteRestartRef;
     private DatabaseReference remoteRestartAllRef;
     private DatabaseReference remoteRestartPosRef;
+    private DatabaseReference serverTimeOffsetRef;
+    private volatile long serverTimeOffsetMs = 0L;
+    private volatile boolean hasCompletedInitialAlertSync = false;
     private String userId;
     private String driverName;
     private String fleetId;
@@ -1681,7 +1684,7 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
 
     private void updateAlertsFromSnapshot(DataSnapshot snapshot, String source) {
         if (snapshot == null) return;
-        long now = System.currentTimeMillis();
+        long now = System.currentTimeMillis() + serverTimeOffsetMs;
         int loadedCount = 0;
 
         Map<String, TrafficAlert> freshAlertsMap = new java.util.concurrent.ConcurrentHashMap<>();
@@ -1708,14 +1711,15 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                     continue;
                 }
 
-                if (lat != null && lng != null && "active".equals(status) && (expiresAt == null || expiresAt > now)) {
+                boolean validCoord = lat != null && lng != null && !(Math.abs(lat) < 0.001 && Math.abs(lng) < 0.001);
+                if (validCoord && "active".equals(status) && (expiresAt == null || expiresAt > now)) {
                     TrafficAlert alert = new TrafficAlert(
-                        id, 
-                        type, 
-                        lat, 
-                        lng, 
-                        location != null ? location : "", 
-                        originalText != null ? originalText : "", 
+                        id,
+                        type,
+                        lat,
+                        lng,
+                        location != null ? location : "",
+                        originalText != null ? originalText : "",
                         timestamp != null ? timestamp : 0L,
                         audioUrl != null ? audioUrl : "",
                         authorName != null ? authorName : "",
@@ -1724,10 +1728,13 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                     freshAlertsMap.put(id, alert);
                     loadedCount++;
 
-                    // Alerta reciente: solo alertar si el vehículo está REALMENTE cerca (Geofence estricto)
-                    long diff = alert.timestamp > 0 ? Math.abs(now - alert.timestamp) : 0;
-                    boolean isNewOrRecent = alert.timestamp > 0 && (alert.timestamp >= serviceStartTime - 10000) && (diff < 180000);
-                    
+                    // Alerta reciente usando tiempo corregido por .info/serverTimeOffset (evita descartes por reloj del celular)
+                    long ageMs = alert.timestamp > 0 ? (now - alert.timestamp) : 0L;
+                    long adjustedServiceStart = serviceStartTime + serverTimeOffsetMs;
+                    boolean isNewOrRecent = alert.timestamp > 0
+                        && (ageMs >= -120000L && ageMs <= 600000L)
+                        && (alert.timestamp >= adjustedServiceStart - 30000L || hasCompletedInitialAlertSync);
+
                     // Cooldown por ubicación/tipo para evitar que 2 alertas con distinto id disparen doble aviso
                     String locKey = (location != null ? location : "") + "_" + (type != null ? type : "");
                     String normKey = locKey.toLowerCase().replaceAll("[^a-z0-9]", "");
@@ -1739,10 +1746,10 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                         if (!normKey.isEmpty()) {
                             spokenLocationCooldown.put(normKey, now);
                         }
-                        double dist = (lastLat != 0.0 && lastLng != 0.0) ? getDistanceInMeters(lastLat, lastLng, lat, lng) : 0.0;
-                        // Cobertura completa de 50 km para todo el Departamento Rosario y localidades vecinas:
-                        // Rosario, Funes, Roldán, Granadero Baigorria, Capitán Bermúdez, San Lorenzo, Pérez, VGG, Alvear, Pueblo Esther, Arroyo Seco.
-                        if (dist == 0.0 || dist <= 50000.0) {
+                        boolean hasValidGps = (Math.abs(lastLat) > 0.001 && Math.abs(lastLng) > 0.001);
+                        double dist = hasValidGps ? getDistanceInMeters(lastLat, lastLng, lat, lng) : 0.0;
+                        // Cobertura completa de 50 km (50.000 metros) para todo el Departamento Rosario y localidades vecinas
+                        if (!hasValidGps || dist <= 50000.0) {
                             Log.i(TAG, "📢 [ALERTA DEPARTAMENTO ROSARIO] Nueva alerta en cobertura (" + Math.round(dist) + "m): " + location);
                             speakImmediateAlert(alert);
                         } else {
@@ -1757,6 +1764,7 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                 Log.e(TAG, "❌ [ALERTS] Error parsing alert child: " + child.getKey(), e);
             }
         }
+        hasCompletedInitialAlertSync = true;
 
         if ("global".equals(source)) {
             globalAlertsMap.clear();
@@ -1802,10 +1810,58 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
         }
     };
 
+    private final ValueEventListener serverTimeOffsetListener = new ValueEventListener() {
+        @Override
+        public void onDataChange(@NonNull DataSnapshot snapshot) {
+            Long offset = getLongValue(snapshot);
+            if (offset != null) {
+                serverTimeOffsetMs = offset;
+            }
+        }
+
+        @Override
+        public void onCancelled(@NonNull DatabaseError error) {}
+    };
+
+    public static void syncActiveAlertsFromJs() {
+        if (instance != null) {
+            instance.syncActiveAlertsNow();
+        }
+    }
+
+    public void syncActiveAlertsNow() {
+        Log.i(TAG, "🔄 [ALERTS] syncActiveAlertsNow() — reconectando Firebase y consultando operativos activos");
+        try {
+            FirebaseDatabase.getInstance().goOnline();
+        } catch (Exception ignored) {}
+        if (serviceHandler != null) {
+            serviceHandler.post(() -> {
+                try {
+                    if (globalAlertsRef != null) {
+                        globalAlertsRef.addListenerForSingleValueEvent(alertsListener);
+                    }
+                    if (alertsRef != null) {
+                        alertsRef.addListenerForSingleValueEvent(fleetAlertsListener);
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "⚠️ [ALERTS] Error en syncActiveAlertsNow:", e);
+                }
+            });
+        }
+    }
+
     private void startTrafficAlertsListener() {
         Log.i(TAG, "📡 [ALERTS] startTrafficAlertsListener. fleetId: " + fleetId);
         try {
             FirebaseDatabase.getInstance().goOnline();
+        } catch (Exception ignored) {}
+
+        try {
+            if (serverTimeOffsetRef != null) {
+                serverTimeOffsetRef.removeEventListener(serverTimeOffsetListener);
+            }
+            serverTimeOffsetRef = FirebaseDatabase.getInstance().getReference(".info/serverTimeOffset");
+            serverTimeOffsetRef.addValueEventListener(serverTimeOffsetListener);
         } catch (Exception ignored) {}
 
         // Escuchador de conectividad interna de Firebase para auto-reconexión agresiva
@@ -2697,8 +2753,31 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                     mediaPlayer.setAudioStreamType(streamType);
                 }
 
+                final boolean[] mpStarted = { false };
+                final Runnable fallbackRunnable = () -> {
+                    if (!mpStarted[0]) {
+                        mpStarted[0] = true;
+                        Log.w(TAG, "⚠️ [NATIVE-AUDIO] Timeout esperando audio remoto. Usando TTS nativo inmediato.");
+                        releaseNavigationAudioFocus();
+                        try {
+                            if (mediaPlayer != null) {
+                                mediaPlayer.release();
+                                mediaPlayer = null;
+                            }
+                        } catch (Exception ignored) {}
+                        speak(fallbackTtsText);
+                    }
+                };
+                serviceHandler.postDelayed(fallbackRunnable, 4000L);
+
                 mediaPlayer.setDataSource(fullUrl);
                 mediaPlayer.setOnPreparedListener(mp -> {
+                    if (mpStarted[0]) {
+                        try { mp.release(); } catch (Exception ignored) {}
+                        return;
+                    }
+                    mpStarted[0] = true;
+                    serviceHandler.removeCallbacks(fallbackRunnable);
                     Log.i(TAG, "▶️ [NATIVE-AUDIO] Audio listo, reproduciendo por canal " + (isShiftActive ? "ALARMA" : "MULTIMEDIA") + " al " + alertVolumePercent + "%");
                     try {
                         requestNavigationAudioFocus();
@@ -2708,6 +2787,7 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                     } catch (Exception e) {
                         Log.e(TAG, "❌ Error al iniciar MediaPlayer:", e);
                         releaseNavigationAudioFocus();
+                        speak(fallbackTtsText);
                     }
                 });
 
@@ -2721,6 +2801,8 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                 });
 
                 mediaPlayer.setOnErrorListener((mp, what, extra) -> {
+                    mpStarted[0] = true;
+                    serviceHandler.removeCallbacks(fallbackRunnable);
                     Log.w(TAG, "⚠️ [NATIVE-AUDIO] Falló MediaPlayer (what=" + what + ", extra=" + extra + "). Usando fallback TTS...");
                     releaseNavigationAudioFocus();
                     try {
@@ -2786,19 +2868,33 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
     private void speakImmediateAlert(TrafficAlert alert) {
         String fullText = getImmediateAlertText(alert);
         Log.i(TAG, "🔊 [IMMEDIATE ALERTS] Speaking new alert: " + fullText);
-        postUrgentAlertNotification("⚠️ " + (alert.type != null ? alert.type.toUpperCase() : "ALERTA"), fullText);
+
+        boolean hasValidGps = (Math.abs(lastLat) > 0.001 && Math.abs(lastLng) > 0.001);
+        int distMeters = hasValidGps
+            ? Math.round((float) getDistanceInMeters(lastLat, lastLng, alert.lat, alert.lng))
+            : 0;
+
+        String titleType = (alert.type != null) ? alert.type.toUpperCase() : "OPERATIVO";
+        postUrgentAlertNotification("🚨 " + titleType, fullText);
         wakeScreenForAlert();
+
+        // Mostrar cartel flotante inmediato incluso sobre Uber/DiDi
+        showFloatingOverlay(
+            alert.id,
+            alert.type != null ? alert.type : "checkpoint",
+            (alert.location != null && !alert.location.isEmpty()) ? alert.location : "Alerta de Operativo",
+            fullText,
+            0,
+            Math.round(smoothedSpeedKmh),
+            distMeters,
+            fullText
+        );
+
         if (alert.audioUrl != null && !alert.audioUrl.trim().isEmpty()) {
             playAudioAlert(alert.audioUrl, fullText);
         } else {
-            // Conversión de texto a stream de audio de alta calidad si no vino pregrabado
-            try {
-                String encoded = java.net.URLEncoder.encode(fullText, "UTF-8");
-                String streamUrl = "https://translate.google.com/translate_tts?ie=UTF-8&q=" + encoded + "&tl=es-ES&client=tw-ob";
-                playAudioAlert(streamUrl, fullText);
-            } catch (Exception e) {
-                speak(fullText);
-            }
+            // Usar TTS nativo directamente en lugar de translate.google.com para evitar fallos de red/bloqueo
+            speak(fullText);
         }
     }
 
@@ -3111,19 +3207,33 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
             channel.setShowBadge(false);
             manager.createNotificationChannel(channel);
 
-            // 2. Canal de Alta Prioridad reservado únicamente para alertas de sistema (GPS desactivado / permisos)
+            // 2. Canal de Alta Prioridad para alertas urgentes y push de operativos
             NotificationChannel alertChannel = new NotificationChannel(
                 ALERT_CHANNEL_ID,
                 "Alertas Urgentes de Tránsito y Radar",
                 NotificationManager.IMPORTANCE_HIGH
             );
-            alertChannel.setDescription("Alertas críticas del sistema o cuando no está habilitado el cartel flotante.");
+            alertChannel.setDescription("Alertas críticas de operativos y tránsito.");
             alertChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
             alertChannel.enableVibration(true);
             alertChannel.setVibrationPattern(new long[]{0, 300, 150, 300});
             alertChannel.setShowBadge(true);
             alertChannel.setBypassDnd(true);
             manager.createNotificationChannel(alertChannel);
+
+            // Canal espejo heredado para compatibilidad con push FCM antiguos
+            NotificationChannel legacyChannel = new NotificationChannel(
+                "traffic_alerts",
+                "Operativos Punto Alertas",
+                NotificationManager.IMPORTANCE_HIGH
+            );
+            legacyChannel.setDescription("Notificaciones push de operativos y tránsito.");
+            legacyChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+            legacyChannel.enableVibration(true);
+            legacyChannel.setVibrationPattern(new long[]{0, 300, 150, 300});
+            legacyChannel.setShowBadge(true);
+            legacyChannel.setBypassDnd(true);
+            manager.createNotificationChannel(legacyChannel);
         }
     }
 

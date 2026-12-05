@@ -472,14 +472,25 @@ async function dispatchAlert(classification, options = {}, db) {
     const author = options.authorName || options.groupName || 'Agente Centinela IA';
     const vigenciaMs = (classification.vigenciaMinutos || 60) * 60 * 1000;
 
+    const nowMs = Date.now();
+    const createdAtAR = new Date(nowMs).toLocaleString('es-AR', {
+        timeZone: 'America/Argentina/Buenos_Aires',
+        year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit',
+        hour12: false
+    });
+
     const alertData = {
         id: alertId,
         type: classification.tipo || 'checkpoint',
         location: (geo && geo.formattedAddress) || normalizedUbicacion || cleanUbicacion || 'Ubicación identificada',
         lat: finalLat,
         lng: finalLng,
-        timestamp: Date.now(),
-        expiresAt: Date.now() + vigenciaMs,
+        timestamp: nowMs,
+        createdAt: new Date(nowMs).toISOString(),
+        createdAtAR,
+        timeZone: 'America/Argentina/Buenos_Aires',
+        expiresAt: nowMs + vigenciaMs,
         authorName: author,
         originalText: options.originalText || classification.descripcion || '',
         description: classification.descripcion || options.originalText || '',
@@ -576,7 +587,7 @@ async function dispatchAlert(classification, options = {}, db) {
                         priority: 'high',
                         notification: {
                             sound: 'default',
-                            channelId: 'traffic_alerts'
+                            channelId: 'fleet_traffic_alerts_high'
                         }
                     },
                     tokens: tokens

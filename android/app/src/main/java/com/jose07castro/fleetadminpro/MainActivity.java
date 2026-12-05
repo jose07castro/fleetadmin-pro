@@ -1121,5 +1121,11 @@ public class MainActivity extends BridgeActivity {
             });
         }
 
+        @JavascriptInterface
+        public void syncActiveAlertsNow() {
+            Log.i(TAG, "📡 [ALERTS-BRIDGE] syncActiveAlertsNow() solicitado desde WebView");
+            LocationTrackingService.syncActiveAlertsFromJs();
+        }
+
     }
 }

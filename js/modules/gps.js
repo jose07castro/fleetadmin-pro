@@ -1134,6 +1134,14 @@ const GPSModule = (() => {
         _gpsGlobalAlertsCache = {};
         _gpsFleetAlertsCache = {};
 
+        try {
+            if (typeof window._gpsServerOffsetMs !== 'number') window._gpsServerOffsetMs = 0;
+            firebase.database().ref('.info/serverTimeOffset').on('value', (s) => {
+                const off = Number(s.val());
+                if (!isNaN(off)) window._gpsServerOffsetMs = off;
+            });
+        } catch (_) {}
+
         const renderMergedAlerts = () => {
             const merged = Object.assign({}, _gpsGlobalAlertsCache, _gpsFleetAlertsCache);
             _updateMapMarkers(merged);
@@ -1161,12 +1169,12 @@ const GPSModule = (() => {
     function _updateMapMarkers(alerts) {
         let pCount = 0;
         let tCount = 0;
-        const now = Date.now();
+        const now = Date.now() + (Number(window._gpsServerOffsetMs) || 0);
 
         // 1. Limpiar markers que ya no están en Firebase o están inactivos/expirados
         Object.keys(markers).forEach(id => {
             const alert = alerts[id];
-            const isExpired = alert && alert.expiresAt && alert.expiresAt <= now;
+            const isExpired = alert && alert.expiresAt && Number(alert.expiresAt) <= now;
             const isInactive = alert && alert.status !== 'active';
             
             if (!alert || isExpired || isInactive) {

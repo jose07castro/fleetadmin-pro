@@ -3629,71 +3629,113 @@ const CopilotModule = (() => {
     }
 
     // ============ SINCRONIZACIÓN DE ALERTAS DE TRÁNSITO EN VIVO ============
-    function _initLiveTrafficListener() {
-        if (_firebaseAlertsListening) return;
+    let _copilotServerOffsetMs = 0;
+    let _copilotLiveRefGlobal = null;
+    let _copilotLiveRefFleet = null;
+    let _copilotGlobalMap = {};
+    let _copilotFleetMap = {};
+
+    function _rebuildCopilotLiveAlerts() {
+        const merged = Object.assign({}, _copilotGlobalMap, _copilotFleetMap);
+        const now = Date.now() + _copilotServerOffsetMs;
+        const alerts = [];
+        const typeLabels = {
+            police:     'Control Policial',
+            checkpoint: 'Operativo de Tránsito',
+            municipal:  'Inspector Municipal',
+            radar:      'Radar Móvil',
+            helicopter: 'Helicóptero Sanitario',
+            ambulance:  'Ambulancia en la vía',
+            firetruck:  'Bomberos en la vía',
+            accident:   'Accidente de Tránsito',
+            traffic:    'Tránsito Lento',
+            warning:    'Alerta de Tránsito'
+        };
+
+        for (const id in merged) {
+            const a = merged[id];
+            if (!a) continue;
+            const lat = parseFloat(a.lat);
+            const lng = parseFloat(a.lng);
+            if (isNaN(lat) || isNaN(lng) || (Math.abs(lat) < 0.001 && Math.abs(lng) < 0.001)) continue;
+            const isActive = (a.status === 'active' || !a.status);
+            const notExpired = (!a.expiresAt || Number(a.expiresAt) > now);
+
+            if (isActive && notExpired) {
+                const alertType = a.type || 'warning';
+                const label = typeLabels[alertType] || 'Alerta de Tránsito';
+                const locName = a.location ? a.location.replace(/ \(reporte.*$/i, '').trim() : label;
+
+                alerts.push({
+                    id: a.id || id,
+                    name: locName,
+                    lat: lat,
+                    lng: lng,
+                    type: alertType,
+                    limit: null,
+                    desc: a.originalText || a.description || label,
+                    authorName: a.authorName || '',
+                    isTrafficAlert: true,
+                    audioUrl: a.audioUrl || null
+                });
+            }
+        }
+
+        _liveTrafficAlerts = alerts;
+        console.log(`📡 [COPILOTO] ✅ Alertas de tránsito en vivo cargadas: ${alerts.length}`);
+    }
+
+    function _initLiveTrafficListener(force = false) {
+        if (_firebaseAlertsListening && !force) return;
         if (typeof firebaseDB === 'undefined') {
-            setTimeout(_initLiveTrafficListener, 2000);
+            setTimeout(() => _initLiveTrafficListener(force), 2000);
             return;
         }
 
         try {
             _firebaseAlertsListening = true;
+            if (_copilotLiveRefGlobal) { try { _copilotLiveRefGlobal.off('value'); } catch (_) {} }
+            if (_copilotLiveRefFleet) { try { _copilotLiveRefFleet.off('value'); } catch (_) {} }
+
+            try {
+                firebaseDB.ref('.info/serverTimeOffset').on('value', (s) => {
+                    const off = Number(s.val());
+                    if (!isNaN(off)) _copilotServerOffsetMs = off;
+                });
+            } catch (_) {}
+
             console.log('📡 [COPILOTO] Conectando escucha en vivo de global_traffic_alerts...');
-            const ref = firebaseDB.ref('global_traffic_alerts');
-            ref.on('value', (snap) => {
-                const val = snap.val() || {};
-                const now = Date.now();
-                const alerts = [];
-
-                for (const id in val) {
-                    const a = val[id];
-                    if (!a) continue;
-                    const lat = parseFloat(a.lat);
-                    const lng = parseFloat(a.lng);
-                    const isActive = (a.status === 'active' || !a.status);
-                    const notExpired = (!a.expiresAt || a.expiresAt > now);
-
-                    if (!isNaN(lat) && !isNaN(lng) && isActive && notExpired) {
-                        const alertType = a.type || 'warning';
-                        const typeLabels = {
-                            police:     'Control Policial',
-                            checkpoint: 'Operativo de Tránsito',
-                            municipal:  'Inspector Municipal',
-                            radar:      'Radar Móvil',
-                            helicopter: 'Helicóptero Sanitario',
-                            ambulance:  'Ambulancia en la vía',
-                            firetruck:  'Bomberos en la vía',
-                            accident:   'Accidente de Tránsito',
-                            traffic:    'Tránsito Lento',
-                            warning:    'Alerta de Tránsito'
-                        };
-                        const label = typeLabels[alertType] || 'Alerta de Tránsito';
-                        const locName = a.location ? a.location.replace(/ \(reporte.*$/i, '').trim() : label;
-
-                        alerts.push({
-                            id: a.id || id,
-                            name: locName,
-                            lat: lat,
-                            lng: lng,
-                            type: alertType,
-                            limit: null,
-                            desc: a.originalText || a.description || label,
-                            isTrafficAlert: true,
-                            audioUrl: a.audioUrl || null
-                        });
-                    }
-                }
-
-                _liveTrafficAlerts = alerts;
-                console.log(`📡 [COPILOTO] ✅ Alertas de tránsito en vivo cargadas: ${alerts.length}`);
+            _copilotLiveRefGlobal = firebaseDB.ref('global_traffic_alerts');
+            _copilotLiveRefGlobal.on('value', (snap) => {
+                _copilotGlobalMap = snap.val() || {};
+                _rebuildCopilotLiveAlerts();
             }, (err) => {
                 console.warn('⚠️ [COPILOTO] Error escuchando global_traffic_alerts:', err);
                 _firebaseAlertsListening = false;
             });
+
+            const fleetId = (typeof Auth !== 'undefined' && typeof Auth.getFleetId === 'function') ? Auth.getFleetId() : '';
+            if (fleetId) {
+                const cleanFleet = String(fleetId).replace(/^fleets\//, '');
+                _copilotLiveRefFleet = firebaseDB.ref(`fleets/${cleanFleet}/traffic_alerts`);
+                _copilotLiveRefFleet.on('value', (snap) => {
+                    _copilotFleetMap = snap.val() || {};
+                    _rebuildCopilotLiveAlerts();
+                }, () => {});
+            }
         } catch(e) {
             console.warn('⚠️ [COPILOTO] Error conectando a Firebase:', e);
             _firebaseAlertsListening = false;
         }
+    }
+
+    function syncLiveTrafficAlerts() {
+        try {
+            if (typeof firebase !== 'undefined' && firebase.database) {
+                firebase.database().goOnline();
+            }
+        } catch (_) {}
+        _initLiveTrafficListener(true);
     }
 
     if (typeof window !== 'undefined') {
@@ -5494,6 +5536,7 @@ const CopilotModule = (() => {
         stopAudio: _stopAllAudio,
         getAllRadars,
         getLiveTrafficAlerts,
+        syncLiveTrafficAlerts,
         getRadarById,
         getTrackingState: () => radarTrackingState,
         getLastPosition: () => _lastPosition,

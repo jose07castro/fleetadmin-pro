@@ -256,7 +256,7 @@ if (window.location.hostname === 'localhost' ||
    ============================================ */
 
 const App = (() => {
-    const LOCAL_APP_VERSION = '1.2.257';
+    const LOCAL_APP_VERSION = '1.2.258';
     window.APP_VERSION = LOCAL_APP_VERSION;
 
     let _lastResumeTime = 0; // Top-level App IIFE
@@ -1231,9 +1231,12 @@ const App = (() => {
                         Router.navigate(Router.getDefaultRoute());
                         // 6. Activar sincronización en tiempo real
                         startRealtimeSync();
-                        // 7. Iniciar checker de notificaciones locales
+                        // 7. Iniciar checker de notificaciones locales y registro FCM Push
                         if (typeof Notifications !== 'undefined') {
                             Notifications.init();
+                        }
+                        if (typeof FCM !== 'undefined' && typeof FCM.init === 'function') {
+                            FCM.init().catch(() => {});
                         }
                         // 8. Activar listener SOS para TODOS (dueños y conductores)
                         if (typeof SOSModule !== 'undefined') {
@@ -1677,8 +1680,17 @@ const App = (() => {
         window.addEventListener('online', () => {
             console.log('🌐 Conexión recuperada');
             checkForLiveAppUpdate('online').catch(() => {});
-            // Forzar reconexión de Firebase
+            // Forzar reconexión de Firebase y resincronizar alertas de operativos al instante
             try { firebase.database().goOnline(); } catch(e) {}
+            if (typeof TrafficAlerts !== 'undefined' && typeof TrafficAlerts.syncActiveAlertsNow === 'function') {
+                TrafficAlerts.syncActiveAlertsNow({ reconnect: true, announceRecent: true }).catch(() => {});
+            }
+            if (typeof CopilotModule !== 'undefined' && typeof CopilotModule.syncLiveTrafficAlerts === 'function') {
+                try { CopilotModule.syncLiveTrafficAlerts(); } catch (_) {}
+            }
+            if (typeof window !== 'undefined' && window.NativeServiceBridge && typeof window.NativeServiceBridge.syncActiveAlertsNow === 'function') {
+                try { window.NativeServiceBridge.syncActiveAlertsNow(); } catch (_) {}
+            }
             if (Auth.isLoggedIn()) {
                 // Reiniciar SOS listener (se muere en cambios WiFi↔4G)
                 if (typeof SOSModule !== 'undefined') {
@@ -1776,9 +1788,19 @@ const App = (() => {
                 }
             }
 
-            // 5.6. Reiniciar voz global de operativos (se puede perder en background)
-            if (typeof TrafficAlerts !== 'undefined' && typeof TrafficAlerts.startGlobalVoiceListener === 'function') {
-                try { TrafficAlerts.startGlobalVoiceListener(); } catch(e) { /* no crítico */ }
+            // 5.6. Reiniciar voz global de operativos y forzar sincronización inmediata al volver a primer plano
+            if (typeof TrafficAlerts !== 'undefined') {
+                if (typeof TrafficAlerts.syncActiveAlertsNow === 'function') {
+                    TrafficAlerts.syncActiveAlertsNow({ reconnect: true, announceRecent: true }).catch(() => {});
+                } else if (typeof TrafficAlerts.startGlobalVoiceListener === 'function') {
+                    try { TrafficAlerts.startGlobalVoiceListener(true); } catch(e) { /* no crítico */ }
+                }
+            }
+            if (typeof CopilotModule !== 'undefined' && typeof CopilotModule.syncLiveTrafficAlerts === 'function') {
+                try { CopilotModule.syncLiveTrafficAlerts(); } catch (_) {}
+            }
+            if (typeof window !== 'undefined' && window.NativeServiceBridge && typeof window.NativeServiceBridge.syncActiveAlertsNow === 'function') {
+                try { window.NativeServiceBridge.syncActiveAlertsNow(); } catch (_) {}
             }
 
             // 5.7. Reiniciar copiloto de radares si se desconectó

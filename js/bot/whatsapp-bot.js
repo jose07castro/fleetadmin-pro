@@ -4682,14 +4682,24 @@ Si NO es una alerta de tránsito u operativo: {"isAlert":false}`;
             console.log(`💾 [CONTEXT-GEO] Actualizando contexto geográfico del grupo ${jid} con: "${expandedAddress}"`);
         }
 
+        const nowAlertMs = Date.now();
+        const createdAtAR = new Date(nowAlertMs).toLocaleString('es-AR', {
+            timeZone: 'America/Argentina/Buenos_Aires',
+            year: 'numeric', month: '2-digit', day: '2-digit',
+            hour: '2-digit', minute: '2-digit', second: '2-digit',
+            hour12: false
+        });
         const alertData = {
             id: alertId,
             type: type,
             location: expandedAddress || "Ubicación identificada",
             lat: lat,
             lng: lng,
-            timestamp: Date.now(),
-            expiresAt: Date.now() + ((Number(vigenciaMinutos) || 60) * 60 * 1000),
+            timestamp: nowAlertMs,
+            createdAt: new Date(nowAlertMs).toISOString(),
+            createdAtAR,
+            timeZone: 'America/Argentina/Buenos_Aires',
+            expiresAt: nowAlertMs + ((Number(vigenciaMinutos) || 60) * 60 * 1000),
             authorName: sourceGroup,
             originalText: originalText || '',
             description: description || (originalText ? originalText.substring(0, 60) : ''),
@@ -4833,7 +4843,7 @@ Si NO es una alerta de tránsito u operativo: {"isAlert":false}`;
                     priority: 'high',
                     notification: {
                         sound: 'default',
-                        channelId: 'traffic_alerts'
+                        channelId: 'fleet_traffic_alerts_high'
                     }
                 }
             };

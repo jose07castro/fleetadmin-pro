@@ -1990,7 +1990,7 @@ app.post('/api/bot/restart-driver-apps', async (req, res) => {
             clearCache: true,
             forceUpdateCheck: true,
             force_update: vcVal.force_update === true,
-            min_version_web: vcVal.min_version_web || '1.2.257',
+            min_version_web: vcVal.min_version_web || '1.2.258',
             min_version_android: vcVal.min_version_android || '1.2.245',
             android_update_url: vcVal.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app',
             update_message: vcVal.update_message || 'Actualización obligatoria enviada por el Administrador.',
@@ -2747,15 +2747,19 @@ app.post('/api/bot/test-alert', async (req, res) => {
         const db = WhatsappBot.getDb();
         if (!db) return res.status(503).json({ ok: false, error: 'Firebase no disponible' });
 
-        const alertId = `test_${Date.now()}`;
+        const testNowMs = Date.now();
+        const alertId = `test_${testNowMs}`;
         const alertData = {
             id: alertId,
             type: req.body?.type || 'police',
             location: req.body?.location || 'Salta y Oroño (PRUEBA)',
             lat: req.body?.lat || -32.9468,
             lng: req.body?.lng || -60.6393,
-            timestamp: Date.now(),
-            expiresAt: Date.now() + (60 * 60 * 1000),
+            timestamp: testNowMs,
+            createdAt: new Date(testNowMs).toISOString(),
+            createdAtAR: _formatArgentinaIso(testNowMs),
+            timeZone: 'America/Argentina/Buenos_Aires',
+            expiresAt: testNowMs + (60 * 60 * 1000),
             authorName: 'Test Manual',
             confirmations: 1,
             status: 'active',
@@ -4449,14 +4453,18 @@ app.post('/api/alerts/dynamic', async (req, res) => {
             console.warn(`⚠️ [DYNAMIC-ALERT] Coordenadas inválidas recibidas, aplicando fallback de Rosario (-32.9468, -60.6393)`);
         }
 
+        const alertNowMs = Date.now();
         const alertData = {
             id: alertId,
             type: assignedType,
             location: resolvedGeoLocation || (aiClassification && aiClassification.ubicacion) || alertText,
             lat: safeLat,
             lng: safeLng,
-            timestamp: Date.now(),
-            expiresAt: Date.now() + (vigenciaMinutos * 60 * 1000),
+            timestamp: alertNowMs,
+            createdAt: new Date(alertNowMs).toISOString(),
+            createdAtAR: _formatArgentinaIso(alertNowMs),
+            timeZone: 'America/Argentina/Buenos_Aires',
+            expiresAt: alertNowMs + (vigenciaMinutos * 60 * 1000),
             authorName: authorName,
             status: 'active',
             voiceMode: finalVoiceMode,
@@ -4477,6 +4485,23 @@ app.post('/api/alerts/dynamic', async (req, res) => {
         // Guardar en fleets/${fleetId}/traffic_alerts/ y en global_traffic_alerts/
         await db.ref(`fleets/${finalFleetId}/traffic_alerts/${alertId}`).set(alertData);
         await db.ref(`global_traffic_alerts/${alertId}`).set(alertData);
+
+        // Disparar Push FCM en paralelo (incluye teléfonos en segundo plano)
+        try {
+            if (typeof WhatsappBot !== 'undefined' && typeof WhatsappBot.sendPushToAdmins === 'function') {
+                WhatsappBot.sendPushToAdmins(
+                    `🚨 ${defaultTypeLabel}`,
+                    `${alertData.location}${authorName ? ' — Reportado por ' + authorName : ''}`,
+                    {
+                        alertId: String(alertId),
+                        type: String(assignedType),
+                        lat: String(safeLat),
+                        lng: String(safeLng),
+                        location: String(alertData.location || '')
+                    }
+                );
+            }
+        } catch (_) {}
 
         console.log(`✅ [DYNAMIC-ALERT] Alerta publicada correctamente: ${alertId} (tipo: ${assignedType}, vigencia: ${vigenciaMinutos}m, lat: ${finalLat}, lng: ${finalLng})`);
         
@@ -5583,6 +5608,84 @@ function startSpanishKmOdometerGuard(db) {
         console.warn('⚠️ [KM-GUARD] No se pudo iniciar:', err.message);
     }
 }
+
+function _formatArgentinaIso(ms) {
+    const t = Number(ms) || Date.now();
+    try {
+        return new Date(t).toLocaleString('es-AR', {
+            timeZone: 'America/Argentina/Buenos_Aires',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: false
+        });
+    } catch (_) {
+        return new Date(t).toISOString();
+    }
+}
+
+function filterActiveOperativeAlerts(rawMaps = [], nowMs = Date.now()) {
+    const byId = new Map();
+    for (const m of rawMaps) {
+        if (!m || typeof m !== 'object') continue;
+        for (const [key, item] of Object.entries(m)) {
+            if (!item || typeof item !== 'object') continue;
+            const id = String(item.id || key);
+            const status = String(item.status || 'active').toLowerCase();
+            if (status !== 'active') continue;
+            const lat = parseFloat(item.lat);
+            const lng = parseFloat(item.lng);
+            if (isNaN(lat) || isNaN(lng) || (lat === 0 && lng === 0)) continue;
+            const exp = item.expiresAt ? Number(item.expiresAt) : 0;
+            if (exp > 0 && exp <= nowMs) continue;
+            byId.set(id, { ...item, id, lat, lng });
+        }
+    }
+    return Array.from(byId.values()).sort((a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0));
+}
+
+app.get('/api/alerts/active', async (req, res) => {
+    try {
+        const nowMs = Date.now();
+        const fleetId = String(req.query.fleetId || '').trim().replace(/^fleets\//, '');
+        const db = (typeof WhatsappBot !== 'undefined' && typeof WhatsappBot.getDb === 'function')
+            ? WhatsappBot.getDb()
+            : null;
+        if (!db) {
+            return _sendNoCacheJson(res, {
+                ok: true,
+                serverTimeMs: nowMs,
+                serverTimeAR: _formatArgentinaIso(nowMs),
+                timeZone: 'America/Argentina/Buenos_Aires',
+                count: 0,
+                alerts: []
+            });
+        }
+
+        const [globalSnap, fleetSnap] = await Promise.all([
+            db.ref('global_traffic_alerts').once('value').catch(() => null),
+            fleetId ? db.ref(`fleets/${fleetId}/traffic_alerts`).once('value').catch(() => null) : Promise.resolve(null)
+        ]);
+        const alerts = filterActiveOperativeAlerts([
+            globalSnap ? globalSnap.val() : null,
+            fleetSnap ? fleetSnap.val() : null
+        ], nowMs);
+
+        return _sendNoCacheJson(res, {
+            ok: true,
+            serverTimeMs: nowMs,
+            serverTimeAR: _formatArgentinaIso(nowMs),
+            timeZone: 'America/Argentina/Buenos_Aires',
+            count: alerts.length,
+            alerts
+        });
+    } catch (e) {
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+});
 
 app.get('*', (req, res) => {
     res.sendFile(path.join(__dirname, 'index.html'));
