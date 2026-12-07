@@ -480,6 +480,7 @@ const App = (() => {
     function _startLiveUpdatePolling() {
         if (_hotUpdateInterval) return;
         _hotUpdateInterval = setInterval(() => {
+            checkAppVersion().catch(() => {});
             checkForLiveAppUpdate('interval_10m');
         }, HOT_UPDATE_INTERVAL_MS);
     }

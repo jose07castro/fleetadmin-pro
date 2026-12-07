@@ -4,7 +4,10 @@ const path = require('path');
 function buildVersionManifest() {
     const rootDir = path.resolve(__dirname, '..');
     const appJsPath = path.join(rootDir, 'js', 'app.js');
-    let version = '1.2.257';
+    const gradlePath = path.join(rootDir, 'android', 'app', 'build.gradle');
+    let version = '1.2.258';
+    let androidVersion = '';
+    let androidVersionCode = 0;
 
     try {
         const src = fs.readFileSync(appJsPath, 'utf8');
@@ -14,9 +17,19 @@ function buildVersionManifest() {
         }
     } catch (_) {}
 
+    try {
+        const gSrc = fs.readFileSync(gradlePath, 'utf8');
+        const mVer = gSrc.match(/versionName\s+['"]([^'"]+)['"]/);
+        const mCode = gSrc.match(/versionCode\s+(\d+)/);
+        if (mVer && mVer[1]) androidVersion = mVer[1].trim();
+        if (mCode && mCode[1]) androidVersionCode = parseInt(mCode[1], 10) || 0;
+    } catch (_) {}
+
     const nowMs = Date.now();
     return {
         version,
+        androidVersion: androidVersion || version,
+        androidVersionCode,
         buildTimestamp: nowMs,
         deployedAt: new Date(nowMs).toISOString()
     };
