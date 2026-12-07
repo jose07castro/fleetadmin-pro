@@ -124,7 +124,7 @@ window.DashboardModule = (() => {
             const annOwnerActive = !!annOwnerData?.bannerActive;
             const currentAppVer = window.APP_VERSION || '1.2.258';
             const vcMinWeb = vcData?.min_version_web || currentAppVer;
-            const vcMinAndroid = vcData?.min_version_android || '1.2.245';
+            const vcMinAndroid = vcData?.min_version_android || '1.2.255';
             const vcUpdateMsg = vcData?.update_message || 'Mejoras críticas de rendimiento, rastreo GPS en tiempo real y estabilidad general.';
             const vcAndroidUrl = vcData?.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app';
             const vcForceActive = vcData ? (vcData.force_update === true && vcData.force_update_android !== false) : false;
@@ -303,10 +303,14 @@ window.DashboardModule = (() => {
                                 <div class="form-group" style="margin-bottom:0;">
                                     <label class="form-label">Versión mínima Android (min_version_android)</label>
                                     <div style="display:flex; gap:6px;">
-                                        <input type="text" class="form-input" id="vcMinAndroid" value="${vcMinAndroid.replace(/"/g, '&quot;')}" placeholder="Ej: 1.2.245" style="font-weight:700;">
+                                        <input type="text" class="form-input" id="vcMinAndroid" value="${vcMinAndroid.replace(/"/g, '&quot;')}" placeholder="Ej: 1.2.255" style="font-weight:700;">
                                         <button type="button" class="btn btn-sm" style="background:var(--bg-tertiary); border:1px solid var(--border-color);" onclick="DashboardModule.bumpVersionInput('vcMinAndroid')" title="Subir versión +1">+1</button>
                                     </div>
-                                    <small style="color:var(--text-tertiary); font-size:0.72rem;">Solo subir tras aprobación en Google Play.</small>
+                                    <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
+                                        <button type="button" class="btn btn-sm" style="font-size:0.72rem; padding:3px 8px; background:rgba(59,130,246,0.14); color:#93c5fd; border:1px solid rgba(59,130,246,0.35);" onclick="document.getElementById('vcMinAndroid').value='1.2.255';">📌 1.2.255 (Producción • c178)</button>
+                                        <button type="button" class="btn btn-sm" style="font-size:0.72rem; padding:3px 8px; background:rgba(16,185,129,0.14); color:#6ee7b7; border:1px solid rgba(16,185,129,0.35);" onclick="document.getElementById('vcMinAndroid').value='1.2.258';">🚀 1.2.258 (AAB • c180+)</button>
+                                    </div>
+                                    <small style="color:var(--text-tertiary); font-size:0.72rem;">Con 1.2.255 bloqueás de inmediato a versiones viejas; pasá a 1.2.258 apenas Google Play apruebe 181 en Producción.</small>
                                 </div>
                             </div>
                             <div class="form-group" style="margin-bottom:var(--space-3);">
@@ -1292,26 +1296,48 @@ window.DashboardModule = (() => {
         }
     }
 
+    const _ANDROID_VERSION_CODE_MAP = {
+        '1.2.161': 69, '1.2.182': 90, '1.2.228': 152, '1.2.237': 161, '1.2.238': 162,
+        '1.2.240': 164, '1.2.241': 165, '1.2.243': 167, '1.2.244': 168, '1.2.245': 169,
+        '1.2.246': 170, '1.2.247': 171, '1.2.248': 172, '1.2.249': 173, '1.2.250': 174,
+        '1.2.251': 175, '1.2.253': 176, '1.2.254': 177, '1.2.255': 178, '1.2.258': 180
+    };
+
+    function _resolveAndroidMinVersionCode(minAndroid) {
+        const clean = String(minAndroid || '').replace(/^v/i, '').trim();
+        if (clean && Object.prototype.hasOwnProperty.call(_ANDROID_VERSION_CODE_MAP, clean)) {
+            return _ANDROID_VERSION_CODE_MAP[clean];
+        }
+        const parts = clean.split('.').map(n => parseInt(n, 10) || 0);
+        const patchNum = parts[2] || 0;
+        if (parts[0] === 1 && parts[1] === 2) {
+            if (patchNum >= 253) return patchNum - 77;
+            if (patchNum >= 240) return patchNum - 76;
+        }
+        return 53;
+    }
+
     async function togglePlayStoreForceUpdate(forceEnabled) {
         if (!Auth.isOwner()) {
             Components.showToast('Solo el Administrador puede modificar este bloqueo.', 'danger');
             return;
         }
         const enabled = !!forceEnabled;
-        const minAndroid = (document.getElementById('vcMinAndroid')?.value || '1.2.245').replace(/^v/i, '').trim() || '1.2.245';
+        const minAndroid = (document.getElementById('vcMinAndroid')?.value || '1.2.255').replace(/^v/i, '').trim() || '1.2.255';
         const minWeb = (document.getElementById('vcMinWeb')?.value || (window.APP_VERSION || '1.2.258')).replace(/^v/i, '').trim();
+        const inferredCode = enabled ? _resolveAndroidMinVersionCode(minAndroid) : 53;
         try {
             if (typeof firebaseDB !== 'undefined') {
                 await firebaseDB.ref('app_config/version_control').update({
                     force_update: enabled,
                     force_update_android: enabled,
                     min_version_android: minAndroid,
+                    min_version_code_android: inferredCode,
+                    min_version_code_for_name: minAndroid,
                     min_version_web: minWeb,
                     updated_at: new Date().toISOString(),
                     updated_by: Auth.getUserName() || 'OwnerAdmin'
                 });
-                const patchNum = parseInt(minAndroid.split('.')[2] || '0', 10);
-                const inferredCode = (enabled && patchNum >= 240) ? (patchNum - 76) : 53;
                 await firebaseDB.ref('global_settings/min_version').update({
                     minVersionCode: inferredCode,
                     minVersionName: minAndroid,
@@ -1324,7 +1350,7 @@ window.DashboardModule = (() => {
             if (fc) fc.checked = enabled;
             const flbl = document.getElementById('vcForceStatusLabel');
             if (flbl) flbl.textContent = enabled ? '🔒 Bloqueo Activo' : '⚫ Bloqueo Pausado';
-            Components.showToast(enabled ? `🔒 Play Store Obligatorio ACTIVADO (mín v${minAndroid})` : '✅ Bloqueo de Play Store APAGADO — usuarios destrabados', enabled ? 'warning' : 'success');
+            Components.showToast(enabled ? `🔒 Bloqueo Obligatorio ACTIVADO (mín v${minAndroid} • c${inferredCode})` : '✅ Bloqueo de Play Store APAGADO — usuarios destrabados', enabled ? 'warning' : 'success');
         } catch (e) {
             Components.showToast('❌ Error actualizando bloqueo: ' + e.message, 'danger');
         }
@@ -1344,7 +1370,7 @@ window.DashboardModule = (() => {
 
         const semverRegex = /^\d+\.\d+\.\d+$/;
         if (!semverRegex.test(minWeb) || !semverRegex.test(minAndroid)) {
-            Components.showToast('⚠️ Usá formato de versión válido X.Y.Z (ej: 1.2.245)', 'warning');
+            Components.showToast('⚠️ Usá formato de versión válido X.Y.Z (ej: 1.2.255)', 'warning');
             return;
         }
         if (forceUpdate && !updateMsg) {
@@ -1359,9 +1385,12 @@ window.DashboardModule = (() => {
             if (typeof firebaseDB === 'undefined') {
                 throw new Error('Firebase no conectado');
             }
+            const inferredCode = forceUpdate ? _resolveAndroidMinVersionCode(minAndroid) : 53;
             const payload = {
                 min_version_web: minWeb,
                 min_version_android: minAndroid,
+                min_version_code_android: inferredCode,
+                min_version_code_for_name: minAndroid,
                 update_message: updateMsg,
                 android_update_url: androidUrl,
                 force_update: forceUpdate,
@@ -1372,19 +1401,17 @@ window.DashboardModule = (() => {
             await firebaseDB.ref('app_config/version_control').set(payload);
 
             // Mantener sincronizado también global_settings/min_version por compatibilidad con v1.2.244 o anteriores
-            const patchNum = parseInt(minAndroid.split('.')[2] || '0', 10);
-            const inferredCode = (forceUpdate && patchNum >= 240) ? (patchNum - 76) : 53;
             await firebaseDB.ref('global_settings/min_version').update({
                 minVersionCode: inferredCode,
                 minVersionName: minAndroid,
                 playStoreUrl: androidUrl,
-                updatedAt: new Date().toISOString()
+                updatedAt: payload.updated_at
             }).catch(() => {});
 
             Components.showToast(
                 forceUpdate
-                    ? `🚀 Actualización Obligatoria v${minWeb} / v${minAndroid} disparada a toda la flota`
-                    : '💾 Configuración guardada (Play Store Obligatorio apagado)',
+                    ? `🚀 Actualización Obligatoria Web v${minWeb} / Android v${minAndroid} (c${inferredCode}) disparada a toda la flota`
+                    : '💾 Configuración guardada (Bloqueo Obligatorio apagado)',
                 forceUpdate ? 'success' : 'info'
             );
         } catch (e) {

@@ -257,11 +257,12 @@ app.get('/qr', async (req, res) => {
             console.warn('⚠️ [QR-ENDPOINT] Error leyendo bot:', bErr.message);
         }
 
+        const liveWebDefault = (_liveVersionManifest && _liveVersionManifest.version) ? String(_liveVersionManifest.version) : '1.2.258';
         let qrUrl = diag.lastQr || null;
         let versionControl = {
-            min_version_web: '1.2.251',
-            min_version_android: '1.2.245',
-            update_message: 'Mejoras críticas de rendimiento, rastreo GPS en tiempo real y estabilidad general.',
+            min_version_web: liveWebDefault,
+            min_version_android: '1.2.255',
+            update_message: 'Actualización obligatoria requerida: mejoras críticas de seguridad, rastreo GPS en tiempo real y validación de turnos.',
             android_update_url: 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app',
             force_update: false
         };
@@ -359,11 +360,11 @@ app.get('/qr', async (req, res) => {
             return '<option value="' + safeId + '" data-name="' + safeName + '">' + (d.inShift ? '🟢 ' : '⚪ ') + safeName + ' (' + statusText + verText + ')</option>';
         }).join('');
 
-        const vcMinWebSafe = String(versionControl.min_version_web || '1.2.245').replace(/"/g, '&quot;');
-        const vcMinAndroidSafe = String(versionControl.min_version_android || '1.2.245').replace(/"/g, '&quot;');
+        const vcMinWebSafe = String(versionControl.min_version_web || liveWebDefault).replace(/"/g, '&quot;');
+        const vcMinAndroidSafe = String(versionControl.min_version_android || '1.2.255').replace(/"/g, '&quot;');
         const vcUrlSafe = String(versionControl.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app').replace(/"/g, '&quot;');
         const vcMsgSafe = String(versionControl.update_message || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-        const vcForceEnabled = versionControl.force_update !== false;
+        const vcForceEnabled = versionControl.force_update === true;
 
         const isSentinelActive = botConfig.sentinel_enabled !== false;
         const maxRepeats = botConfig.max_alert_repeats || 2;
@@ -963,12 +964,16 @@ app.get('/qr', async (req, res) => {
             <div class="grid-2" style="margin-bottom:12px;">
                 <div class="form-group">
                     <label class="form-label">Versión mínima Web / PWA:</label>
-                    <input type="text" id="qrVcMinWeb" class="form-control" value="${vcMinWebSafe}" placeholder="1.2.251" />
+                    <input type="text" id="qrVcMinWeb" class="form-control" value="${vcMinWebSafe}" placeholder="1.2.258" />
                 </div>
                 <div class="form-group">
                     <label class="form-label">Versión mínima Android (min_version_android):</label>
-                    <input type="text" id="qrVcMinAndroid" class="form-control" value="${vcMinAndroidSafe}" placeholder="1.2.245" />
-                    <p class="form-hint" style="margin-top:4px;">No sube solo: cambiá este valor únicamente cuando Google Play apruebe la nueva versión.</p>
+                    <input type="text" id="qrVcMinAndroid" class="form-control" value="${vcMinAndroidSafe}" placeholder="1.2.255" />
+                    <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
+                        <button type="button" class="btn btn-sm btn-secondary" onclick="document.getElementById('qrVcMinAndroid').value='1.2.255';">📌 Producción 1.2.255 (c178)</button>
+                        <button type="button" class="btn btn-sm btn-secondary" onclick="document.getElementById('qrVcMinAndroid').value='1.2.258';">🚀 AAB 1.2.258 (c180+)</button>
+                    </div>
+                    <p class="form-hint" style="margin-top:4px;">Con 1.2.255 bloqueás al instante a apps viejas sin trabar Play Store; apenas aprueben 181 (1.2.258) en Producción, tocá "AAB 1.2.258" y Guardá.</p>
                 </div>
             </div>
             <div class="form-group" style="margin-bottom:12px;">
@@ -1546,7 +1551,7 @@ app.get('/qr', async (req, res) => {
         async function togglePlayStoreForceUpdate() {
             const cb = document.getElementById('qrVcForce');
             const nextState = cb ? !cb.checked : false;
-            const min_version_android = (document.getElementById('qrVcMinAndroid')?.value || '1.2.245').replace(/^v/i, '').trim();
+            const min_version_android = (document.getElementById('qrVcMinAndroid')?.value || '1.2.255').replace(/^v/i, '').trim();
             const min_version_web = (document.getElementById('qrVcMinWeb')?.value || '').replace(/^v/i, '').trim();
             const btn = document.getElementById('btnTogglePlayForceQr');
             if (btn) { btn.disabled = true; btn.textContent = '⏳ Aplicando cambio en tiempo real...'; }
@@ -2901,14 +2906,58 @@ app.post('/api/bot/pending-payments/reject', async (req, res) => {
 // In-App Update: Version Control Endpoints
 // ============================================
 
+const ANDROID_VERSION_CODE_MAP = {
+    '1.2.161': 69,
+    '1.2.182': 90,
+    '1.2.228': 152,
+    '1.2.237': 161,
+    '1.2.238': 162,
+    '1.2.240': 164,
+    '1.2.241': 165,
+    '1.2.243': 167,
+    '1.2.244': 168,
+    '1.2.245': 169,
+    '1.2.246': 170,
+    '1.2.247': 171,
+    '1.2.248': 172,
+    '1.2.249': 173,
+    '1.2.250': 174,
+    '1.2.251': 175,
+    '1.2.253': 176,
+    '1.2.254': 177,
+    '1.2.255': 178,
+    '1.2.258': 180
+};
+
+function resolveAndroidMinVersionCode(minVersionAndroid, explicitCode) {
+    const parsedExplicit = parseInt(explicitCode, 10);
+    if (!isNaN(parsedExplicit) && parsedExplicit > 0) {
+        return parsedExplicit;
+    }
+    const cleanVer = String(minVersionAndroid || '').replace(/^v/i, '').trim();
+    if (cleanVer && Object.prototype.hasOwnProperty.call(ANDROID_VERSION_CODE_MAP, cleanVer)) {
+        return ANDROID_VERSION_CODE_MAP[cleanVer];
+    }
+    const parts = cleanVer.split('.').map(n => parseInt(n, 10) || 0);
+    const patchNum = parts[2] || 0;
+    if (parts[0] === 1 && parts[1] === 2) {
+        if (patchNum >= 253) return patchNum - 77;
+        if (patchNum >= 240) return patchNum - 76;
+    }
+    return 53;
+}
+
 // Check minimum required versions & live Force Update config
 app.get('/api/version-check', async (req, res) => {
+    const liveWebDefault = (_liveVersionManifest && _liveVersionManifest.version)
+        ? String(_liveVersionManifest.version)
+        : '1.2.258';
     try {
         const db = WhatsappBot.getDb();
         let minVersionCode = 53;
-        let minVersionName = "1.2.245";
-        let minVersionWeb = "1.2.251";
-        let minVersionAndroid = "1.2.245";
+        let minVersionName = "1.2.255";
+        let minVersionWeb = liveWebDefault;
+        let minVersionAndroid = "1.2.255";
         let playStoreUrl = "https://play.google.com/store/apps/details?id=com.fleetadminpro.app";
         let updateMessage = "Actualización obligatoria requerida para continuar trabajando.";
         let forceUpdate = false;
@@ -2920,7 +2969,7 @@ app.get('/api/version-check', async (req, res) => {
             ]);
             const legacy = legacySnap.val();
             if (legacy) {
-                if (legacy.minVersionCode) minVersionCode = parseInt(legacy.minVersionCode);
+                if (legacy.minVersionCode) minVersionCode = parseInt(legacy.minVersionCode, 10) || 53;
                 if (legacy.minVersionName) {
                     minVersionName = legacy.minVersionName;
                     minVersionAndroid = legacy.minVersionName;
@@ -2929,10 +2978,10 @@ app.get('/api/version-check', async (req, res) => {
             }
             const vc = vcSnap.val();
             if (vc) {
-                if (vc.min_version_web) minVersionWeb = vc.min_version_web;
+                if (vc.min_version_web) minVersionWeb = String(vc.min_version_web).replace(/^v/i, '').trim();
                 if (vc.min_version_android) {
-                    minVersionAndroid = vc.min_version_android;
-                    minVersionName = vc.min_version_android;
+                    minVersionAndroid = String(vc.min_version_android).replace(/^v/i, '').trim();
+                    minVersionName = minVersionAndroid;
                 }
                 if (vc.android_update_url) playStoreUrl = vc.android_update_url;
                 if (vc.update_message) updateMessage = vc.update_message;
@@ -2941,13 +2990,11 @@ app.get('/api/version-check', async (req, res) => {
             if (!forceUpdate) {
                 minVersionCode = 53;
             } else {
-                const patchNum = parseInt(String(minVersionAndroid || '').split('.')[2] || '0', 10);
-                if (patchNum >= 240) {
-                    minVersionCode = Math.max(minVersionCode, patchNum - 76);
-                }
+                const vcExplicit = (vc && vc.min_version_code_for_name === minVersionAndroid) ? vc.min_version_code_android : null;
+                minVersionCode = resolveAndroidMinVersionCode(minVersionAndroid, vcExplicit);
             }
         }
-        res.json({
+        return _sendNoCacheJson(res, {
             min_required_version_code: minVersionCode,
             min_required_version_name: minVersionName,
             play_store_url: playStoreUrl,
@@ -2955,19 +3002,21 @@ app.get('/api/version-check', async (req, res) => {
             min_version_android: minVersionAndroid,
             android_update_url: playStoreUrl,
             update_message: updateMessage,
-            force_update: forceUpdate
+            force_update: forceUpdate,
+            live_web_version: liveWebDefault
         });
     } catch (e) {
         console.error('⚠️ Error checking version from DB:', e.message);
-        res.json({
+        return _sendNoCacheJson(res, {
             min_required_version_code: 53,
-            min_required_version_name: "1.2.245",
+            min_required_version_name: "1.2.255",
             play_store_url: "https://play.google.com/store/apps/details?id=com.fleetadminpro.app",
-            min_version_web: "1.2.251",
-            min_version_android: "1.2.245",
+            min_version_web: liveWebDefault,
+            min_version_android: "1.2.255",
             android_update_url: "https://play.google.com/store/apps/details?id=com.fleetadminpro.app",
             update_message: "Actualización obligatoria requerida para continuar trabajando.",
-            force_update: false
+            force_update: false,
+            live_web_version: liveWebDefault
         });
     }
 });
@@ -2984,19 +3033,28 @@ app.post('/api/admin/version-control', async (req, res) => {
 
         const existingSnap = await db.ref('app_config/version_control').once('value').catch(() => null);
         const existing = (existingSnap && existingSnap.val()) || {};
+        const liveWebDefault = (_liveVersionManifest && _liveVersionManifest.version)
+            ? String(_liveVersionManifest.version)
+            : '1.2.258';
 
         const body = req.body || {};
-        const minVersionWeb = String(body.min_version_web || existing.min_version_web || '1.2.251').replace(/^v/i, '').trim();
-        const minVersionAndroid = String(body.min_version_android || existing.min_version_android || '1.2.245').replace(/^v/i, '').trim();
+        const minVersionWeb = String(body.min_version_web || existing.min_version_web || liveWebDefault).replace(/^v/i, '').trim();
+        const minVersionAndroid = String(body.min_version_android || existing.min_version_android || '1.2.255').replace(/^v/i, '').trim();
         const androidUpdateUrl = String(body.android_update_url || existing.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app').trim();
         const updateMessage = String(body.update_message || existing.update_message || 'Mejoras críticas de rendimiento y rastreo GPS.').trim();
         const forceUpdate = typeof body.force_update === 'boolean'
             ? body.force_update
             : (typeof existing.force_update === 'boolean' ? existing.force_update : false);
 
+        const inferredCode = forceUpdate
+            ? resolveAndroidMinVersionCode(minVersionAndroid, body.min_version_code_android)
+            : 53;
+
         const payload = {
             min_version_web: minVersionWeb,
             min_version_android: minVersionAndroid,
+            min_version_code_android: inferredCode,
+            min_version_code_for_name: minVersionAndroid,
             update_message: updateMessage,
             android_update_url: androidUpdateUrl,
             force_update: forceUpdate,
@@ -3004,9 +3062,6 @@ app.post('/api/admin/version-control', async (req, res) => {
             updated_at: new Date().toISOString(),
             updated_by: body.updated_by || 'admin_panel'
         };
-
-        const patchNum = parseInt(minVersionAndroid.split('.')[2] || '0', 10);
-        const inferredCode = (forceUpdate && patchNum >= 240) ? (patchNum - 76) : 53;
 
         await db.ref('app_config/version_control').set(payload);
         await db.ref('global_settings/min_version').update({
@@ -3016,7 +3071,7 @@ app.post('/api/admin/version-control', async (req, res) => {
             updatedAt: payload.updated_at
         }).catch(() => {});
 
-        console.log(`🚀 [FORCE-UPDATE] Publicado por admin: web=${minVersionWeb}, android=${minVersionAndroid}, force=${forceUpdate}`);
+        console.log(`🚀 [FORCE-UPDATE] Publicado por admin: web=${minVersionWeb}, android=${minVersionAndroid} (code=${inferredCode}), force=${forceUpdate}`);
         res.json({ ok: true, config: payload });
     } catch (e) {
         console.error('❌ Error en /api/admin/version-control:', e.message);
