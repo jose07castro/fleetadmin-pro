@@ -273,7 +273,8 @@ const App = (() => {
     let _pendingUpdateWatcher = null;
     let _forcedUpdateActive = false;
     let _lastUpdateSoundKey = '';
-    let _forcedUpdateTargetUrl = 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app';
+    const DEFAULT_ANDROID_UPDATE_URL = 'https://play.google.com/apps/internaltest/4700301112954605643';
+    let _forcedUpdateTargetUrl = DEFAULT_ANDROID_UPDATE_URL;
     let _forcedUpdateMinVersion = LOCAL_APP_VERSION;
     let _forcedUpdateIsPreview = false;
     let _forcedUpdateAllowWebLock = false;
@@ -925,7 +926,7 @@ const App = (() => {
                 phase: 'play_update',
                 updatedAt: nowMs
             });
-            const playUrl = cmd.android_update_url || _latestVersionControlData?.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app';
+            const playUrl = cmd.android_update_url || _latestVersionControlData?.android_update_url || DEFAULT_ANDROID_UPDATE_URL;
             const updateMsg = cmd.update_message || 'El Administrador envió una actualización obligatoria disponible en Google Play.';
             showForcedUpdateScreen(localVer, minAndroid, playUrl, updateMsg, null, false);
             if (window.NativeServiceBridge && typeof window.NativeServiceBridge.triggerImmediatePlayStoreUpdate === 'function') {
@@ -2274,7 +2275,7 @@ const App = (() => {
         if (!targetMinVer) return false;
 
         const targetUrl = String(
-            vcData.android_update_url || vcData.playStoreUrl || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app'
+            vcData.android_update_url || vcData.playStoreUrl || DEFAULT_ANDROID_UPDATE_URL
         ).trim();
         const updateMsg = String(
             vcData.update_message || 'Hay una nueva versión obligatoria con mejoras importantes de rendimiento y GPS. Actualizá ahora para continuar trabajando.'
@@ -2419,7 +2420,7 @@ const App = (() => {
                     min_version_code_android: data.min_required_version_code || null,
                     min_version_code_for_name: data.min_version_android || null,
                     update_message: data.update_message || 'Actualización obligatoria requerida para continuar trabajando.',
-                    android_update_url: data.android_update_url || data.play_store_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app',
+                    android_update_url: data.android_update_url || data.play_store_url || DEFAULT_ANDROID_UPDATE_URL,
                     force_update: data.force_update === true
                 };
 
@@ -2469,7 +2470,7 @@ const App = (() => {
         _forcedUpdateActive = true;
         _forcedUpdateIsPreview = !!isPreview;
         _forcedUpdateAllowWebLock = !!allowWebLock;
-        _forcedUpdateTargetUrl = String(playStoreUrl || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app');
+        _forcedUpdateTargetUrl = String(playStoreUrl || DEFAULT_ANDROID_UPDATE_URL);
         _forcedUpdateMinVersion = String(minVersion || LOCAL_APP_VERSION);
         if (!isPreview) {
             _startForcedUpdateRecheckLoop();
@@ -2585,7 +2586,7 @@ const App = (() => {
                 btn.textContent = '⏳ Actualizando...';
                 if (btn.style) btn.style.opacity = '0.85';
             }
-            const url = _forcedUpdateTargetUrl || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app';
+            const url = _forcedUpdateTargetUrl || DEFAULT_ANDROID_UPDATE_URL;
             if (note) note.textContent = '📲 Abriendo actualización oficial y limpiando cachés...';
 
             // Limpiar SW y cachés estáticos en paralelo (sin borrar localStorage/sessionStorage)
@@ -2650,7 +2651,7 @@ const App = (() => {
         const localVer = _getLocalAppVersion();
         const sampleMin = opts.minVersion || _bumpSemverPatch(localVer);
         const sampleMsg = opts.message || 'Vista previa del cartel obligatorio: incluye sonido de alerta, bloqueo total de pantalla y protección si el chofer está cargando un viaje o cobro.';
-        const sampleUrl = opts.url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app';
+        const sampleUrl = opts.url || DEFAULT_ANDROID_UPDATE_URL;
         showForcedUpdateScreen(localVer, sampleMin, sampleUrl, sampleMsg, null, true);
     }
 

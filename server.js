@@ -33,6 +33,8 @@ app.use((req, res, next) => {
 
 const fs = require('fs');
 const { buildVersionManifest, writeVersionFiles } = require('./scripts/generate-version');
+const DEFAULT_ANDROID_UPDATE_URL = 'https://play.google.com/apps/internaltest/4700301112954605643';
+const PLAY_STORE_PROD_URL = 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app';
 
 // Generar version.json al arrancar el servidor para reflejar el despliegue en vivo
 let _liveVersionManifest = null;
@@ -265,7 +267,7 @@ app.get('/qr', async (req, res) => {
             min_version_web: liveWebDefault,
             min_version_android: liveAndroidDefault,
             update_message: 'Actualización obligatoria requerida: mejoras críticas de seguridad, rastreo GPS en tiempo real y validación de turnos.',
-            android_update_url: 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app',
+            android_update_url: DEFAULT_ANDROID_UPDATE_URL,
             force_update: false,
             auto_follow_latest: true
         };
@@ -366,7 +368,7 @@ app.get('/qr', async (req, res) => {
         const vcAutoFollowEnabled = versionControl.auto_follow_latest !== false;
         const vcMinWebSafe = String((vcAutoFollowEnabled ? maxSemver(versionControl.min_version_web, liveWebDefault) : versionControl.min_version_web) || liveWebDefault).replace(/"/g, '&quot;');
         const vcMinAndroidSafe = String((vcAutoFollowEnabled ? maxSemver(versionControl.min_version_android, liveAndroidDefault) : versionControl.min_version_android) || liveAndroidDefault).replace(/"/g, '&quot;');
-        const vcUrlSafe = String(versionControl.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app').replace(/"/g, '&quot;');
+        const vcUrlSafe = String(versionControl.android_update_url || DEFAULT_ANDROID_UPDATE_URL).replace(/"/g, '&quot;');
         const vcMsgSafe = String(versionControl.update_message || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
         const vcForceEnabled = versionControl.force_update === true;
 
@@ -930,6 +932,9 @@ app.get('/qr', async (req, res) => {
                     <button id="btnRestartDriverApps" class="btn btn-blue" onclick="restartDriverApps()">
                         🔄 Reiniciar App Seleccionada
                     </button>
+                    <button id="btnSendUpdateLinkQr" class="btn btn-emerald" onclick="sendUpdateLinkWhatsApp()">
+                        📲 Enviar Link x WhatsApp
+                    </button>
                 </div>
                 <div id="restartAckStatusBox" style="display:none; margin-top:10px; padding:10px 12px; border-radius:10px; font-size:13px; font-weight:700; border:1px solid #334155; background:#0f172a; color:#e2e8f0; line-height:1.45;"></div>
             </div>
@@ -986,8 +991,12 @@ app.get('/qr', async (req, res) => {
                 </div>
             </div>
             <div class="form-group" style="margin-bottom:12px;">
-                <label class="form-label">URL de actualización Android (Play Store / APK):</label>
+                <label class="form-label">URL de actualización Android (Prueba Interna / Play Store):</label>
                 <input type="text" id="qrVcAndroidUrl" class="form-control" value="${vcUrlSafe}" />
+                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
+                    <button type="button" class="btn btn-sm btn-secondary" onclick="document.getElementById('qrVcAndroidUrl').value='${DEFAULT_ANDROID_UPDATE_URL}';">🧪 Prueba Interna</button>
+                    <button type="button" class="btn btn-sm btn-secondary" onclick="document.getElementById('qrVcAndroidUrl').value='${PLAY_STORE_PROD_URL}';">🏪 Play Store Producción</button>
+                </div>
             </div>
             <div class="form-group" style="margin-bottom:14px;">
                 <label class="form-label">Mensaje de novedades para el chofer:</label>
@@ -1557,6 +1566,46 @@ app.get('/qr', async (req, res) => {
             }
         }
 
+        async function sendUpdateLinkWhatsApp() {
+            const sel = document.getElementById('restartDriverSelect');
+            const targetId = sel ? sel.value : '';
+            if (!targetId) {
+                showToast('⚠️ Elegí primero un usuario específico o "Todos" de la lista', true);
+                return;
+            }
+            const opt = sel.options[sel.selectedIndex];
+            const targetName = (opt && opt.getAttribute('data-name')) || (opt ? opt.textContent : targetId);
+            const customUrl = (document.getElementById('qrVcAndroidUrl')?.value || '').trim();
+            const confirmMsg = targetId === 'all'
+                ? '¿Enviar el enlace oficial de actualización por WhatsApp a TODOS los choferes con número cargado?'
+                : ('¿Enviar el enlace oficial de actualización por WhatsApp a "' + targetName + '"?');
+            if (!confirm(confirmMsg)) return;
+
+            const btn = document.getElementById('btnSendUpdateLinkQr');
+            if (btn) { btn.disabled = true; btn.textContent = '⏳ Enviando WhatsApp...'; }
+            try {
+                const res = await fetch('/api/bot/send-update-link', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ driverId: targetId, driverName: targetName, updateUrl: customUrl })
+                });
+                const data = await res.json();
+                if (data.ok && data.sent && data.sent.length > 0) {
+                    const names = data.sent.map(x => x.name + ' (' + x.phone + ')').join(', ');
+                    showToast('📲 Link enviado por WhatsApp a: ' + names);
+                } else {
+                    const msg = (data.missingPhone && data.missingPhone.length)
+                        ? ('Sin teléfono cargado en Firebase para: ' + data.missingPhone.join(', '))
+                        : (data.error || 'No se pudo enviar por WhatsApp');
+                    showToast('⚠️ ' + msg, true);
+                }
+            } catch (e) {
+                showToast('Error de conexión al enviar WhatsApp', true);
+            } finally {
+                if (btn) { btn.disabled = false; btn.textContent = '📲 Enviar Link x WhatsApp'; }
+            }
+        }
+
         async function togglePlayStoreForceUpdate() {
             const cb = document.getElementById('qrVcForce');
             const nextState = cb ? !cb.checked : false;
@@ -2016,7 +2065,7 @@ app.post('/api/bot/restart-driver-apps', async (req, res) => {
             force_update: vcVal.force_update === true,
             min_version_web: vcVal.min_version_web || '1.2.258',
             min_version_android: vcVal.min_version_android || '1.2.245',
-            android_update_url: vcVal.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app',
+            android_update_url: vcVal.android_update_url || DEFAULT_ANDROID_UPDATE_URL,
             update_message: vcVal.update_message || 'Actualización obligatoria enviada por el Administrador.',
             requestedBy: (req.body && req.body.requestedBy) || 'admin_qr_panel'
         };
@@ -3041,7 +3090,7 @@ async function syncAutoVersionControlOnBoot(db) {
         await db.ref('global_settings/min_version').update({
             minVersionCode: nextCode,
             minVersionName: nextAndroid,
-            playStoreUrl: vc.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app',
+            playStoreUrl: vc.android_update_url || DEFAULT_ANDROID_UPDATE_URL,
             updatedAt: nowIso
         }).catch(() => {});
 
@@ -3060,7 +3109,7 @@ app.get('/api/version-check', async (req, res) => {
         let minVersionName = live.android;
         let minVersionWeb = live.web;
         let minVersionAndroid = live.android;
-        let playStoreUrl = "https://play.google.com/store/apps/details?id=com.fleetadminpro.app";
+        let playStoreUrl = DEFAULT_ANDROID_UPDATE_URL;
         let updateMessage = "Actualización obligatoria requerida para continuar trabajando.";
         let forceUpdate = false;
         let autoFollow = true;
@@ -3122,10 +3171,10 @@ app.get('/api/version-check', async (req, res) => {
         return _sendNoCacheJson(res, {
             min_required_version_code: 53,
             min_required_version_name: live.android,
-            play_store_url: "https://play.google.com/store/apps/details?id=com.fleetadminpro.app",
+            play_store_url: DEFAULT_ANDROID_UPDATE_URL,
             min_version_web: live.web,
             min_version_android: live.android,
-            android_update_url: "https://play.google.com/store/apps/details?id=com.fleetadminpro.app",
+            android_update_url: DEFAULT_ANDROID_UPDATE_URL,
             update_message: "Actualización obligatoria requerida para continuar trabajando.",
             force_update: false,
             auto_follow_latest: true,
@@ -3160,7 +3209,7 @@ app.post('/api/admin/version-control', async (req, res) => {
             minVersionWeb = maxSemver(minVersionWeb, live.web);
             minVersionAndroid = maxSemver(minVersionAndroid, live.android);
         }
-        const androidUpdateUrl = String(body.android_update_url || existing.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app').trim();
+        const androidUpdateUrl = String(body.android_update_url || existing.android_update_url || DEFAULT_ANDROID_UPDATE_URL).trim();
         const updateMessage = String(body.update_message || existing.update_message || 'Mejoras críticas de rendimiento y rastreo GPS.').trim();
         const forceUpdate = typeof body.force_update === 'boolean'
             ? body.force_update
@@ -4837,19 +4886,182 @@ app.post('/api/notify/maintenance', async (req, res) => {
     }
 });
 
+function _normalizePersonName(str) {
+    return String(str || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim()
+        .toLowerCase();
+}
+
+async function resolveFleetDriverTargets(db, fleetId, { driverId, driverName, phone } = {}) {
+    const cleanExplicitPhone = String(phone || '').replace(/[^0-9]/g, '');
+    if (cleanExplicitPhone && String(driverId || '') !== 'all') {
+        return {
+            targets: [{ id: driverId || cleanExplicitPhone, name: driverName || 'Chofer', phone: cleanExplicitPhone }],
+            missingPhone: []
+        };
+    }
+    if (!db) return { targets: [], missingPhone: [], error: 'Base de datos no disponible' };
+
+    const [fleetUsersSnap, globalUsersSnap] = await Promise.all([
+        db.ref(`fleets/${fleetId}/users`).once('value'),
+        db.ref('globalUsers').once('value').catch(() => null)
+    ]);
+    const fleetUsers = fleetUsersSnap.val() || {};
+    const globalUsers = (globalUsersSnap && globalUsersSnap.val()) || {};
+
+    const candidates = [];
+    for (const [uid, u] of Object.entries(fleetUsers)) {
+        if (!u || !u.name) continue;
+        const gUser = (u.globalId && globalUsers[u.globalId]) || globalUsers[uid] || {};
+        const rawPhone = u.whatsapp || u.phone || u.telefono || gUser.whatsapp || gUser.phone || gUser.telefono || '';
+        const cleanPhone = String(rawPhone).replace(/[^0-9]/g, '');
+        candidates.push({
+            id: String(u.globalId || u.id || uid),
+            fleetUserId: String(uid),
+            name: String(u.name).trim(),
+            normName: _normalizePersonName(u.name),
+            role: String(u.role || 'driver'),
+            phone: cleanPhone
+        });
+    }
+
+    const reqId = String(driverId || '').trim();
+    const reqNorm = _normalizePersonName(driverName);
+
+    let matched = [];
+    if (reqId === 'all') {
+        matched = candidates.filter(c => c.role === 'driver');
+    } else if (reqId) {
+        matched = candidates.filter(c => c.id === reqId || c.fleetUserId === reqId);
+    }
+    if (matched.length === 0 && reqNorm) {
+        matched = candidates.filter(c => c.normName === reqNorm);
+        if (matched.length === 0) {
+            matched = candidates.filter(c => c.normName.includes(reqNorm) || reqNorm.includes(c.normName));
+        }
+    }
+
+    const targets = [];
+    const missingPhone = [];
+    const seenPhones = new Set();
+    for (const c of matched) {
+        if (!c.phone || c.phone.length < 6) {
+            missingPhone.push(c.name);
+            continue;
+        }
+        if (seenPhones.has(c.phone)) continue;
+        seenPhones.add(c.phone);
+        targets.push(c);
+    }
+    return { targets, missingPhone };
+}
+
+// Envío de link oficial de actualización por WhatsApp (chofer individual o toda la flota)
+app.post('/api/bot/send-update-link', async (req, res) => {
+    try {
+        const body = req.body || {};
+        const fleetId = String(body.fleetId || '-OnPd8HaV1VZWBnYQQX7').trim();
+        const db = (typeof WhatsappBot !== 'undefined' && typeof WhatsappBot.getDb === 'function')
+            ? WhatsappBot.getDb()
+            : null;
+
+        let vcVal = {};
+        if (db) {
+            const vcSnap = await db.ref('app_config/version_control').once('value').catch(() => null);
+            vcVal = (vcSnap && vcSnap.val()) || {};
+        }
+        const updateUrl = String(body.updateUrl || vcVal.android_update_url || DEFAULT_ANDROID_UPDATE_URL).trim();
+
+        let { targets, missingPhone, error } = await resolveFleetDriverTargets(db, fleetId, {
+            driverId: body.driverId,
+            driverName: body.driverName,
+            phone: body.phone || body.to
+        });
+        if (error) {
+            return res.status(503).json({ ok: false, error });
+        }
+
+        // Soporte adicional para envío directo a un JID de grupo (@g.us)
+        if (targets.length === 0 && body.to && String(body.to).endsWith('@g.us')) {
+            targets = [{ id: String(body.to), name: body.driverName || 'Grupo', phone: String(body.to) }];
+        }
+
+        if (targets.length === 0) {
+            return res.status(404).json({
+                ok: false,
+                error: missingPhone.length
+                    ? `Chofer encontrado sin número de WhatsApp cargado: ${missingPhone.join(', ')}`
+                    : 'No se encontró un destinatario con número de WhatsApp válido',
+                missingPhone
+            });
+        }
+
+        if (typeof WhatsappBot === 'undefined' || typeof WhatsappBot.sendTextMessage !== 'function') {
+            return res.status(503).json({ ok: false, error: 'WhatsappBot.sendTextMessage no disponible' });
+        }
+
+        const sent = [];
+        const failed = [];
+        for (const t of targets) {
+            const saludo = t.name ? `Hola ${t.name}! ` : 'Hola! ';
+            const text = String(body.message || (
+                `📲 *Actualización Obligatoria — Punto Alertas*\n\n` +
+                `${saludo}Para actualizar tu app a la última versión, tocá este enlace oficial de Google Play (Prueba Interna):\n` +
+                `${updateUrl}\n\n` +
+                `⚠️ *Si usás 2 teléfonos o varias cuentas de Google:*\n` +
+                `1) Abrí ese enlace en Chrome/navegador de ese teléfono y tocá *"Convertirse en verificador / Descargar en Google Play"*.\n` +
+                `2) En Play Store verificá arriba a la derecha que esté elegida tu cuenta Gmail autorizada.\n` +
+                `3) Si sigue sin aparecer "Actualizar", borrá la caché de Google Play Store en Ajustes → Aplicaciones.`
+            ));
+            const botRes = await WhatsappBot.sendTextMessage(t.phone, text);
+            if (botRes && botRes.success) {
+                sent.push({ id: t.id, name: t.name, phone: t.phone, messageId: botRes.messageId || null });
+            } else {
+                failed.push({ id: t.id, name: t.name, phone: t.phone, reason: (botRes && (botRes.reason || botRes.error)) || 'send_failed' });
+            }
+        }
+
+        if (sent.length === 0) {
+            return res.status(502).json({ ok: false, error: 'El bot no pudo enviar el mensaje de WhatsApp', sent, missingPhone, failed });
+        }
+
+        console.log(`📲 [BOT-UPDATE-LINK] Link de actualización enviado a ${sent.length} destinatario(s): ${sent.map(s => s.name).join(', ')}`);
+        return res.json({ ok: true, updateUrl, sent, missingPhone, failed });
+    } catch (e) {
+        console.error('❌ Error en /api/bot/send-update-link:', e.message);
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
 // Envío Saliente de Mensaje de WhatsApp
 app.post('/api/whatsapp/send', async (req, res) => {
     try {
-        const { to, message, fleetId } = req.body;
-        if (!to || !message) {
-            return res.status(400).json({ ok: false, error: 'to y message son requeridos' });
+        const { to, message, fleetId, driverId, driverName } = req.body || {};
+        if (!message || (!to && !driverId && !driverName)) {
+            return res.status(400).json({ ok: false, error: 'message y destinatario (to, driverId o driverName) son requeridos' });
         }
-        console.log(`📱 [WHATSAPP-SEND] Enviando a ${to}: "${message.substring(0, 50)}..."`);
-        if (typeof WhatsappBot !== 'undefined' && typeof WhatsappBot.sendMessage === 'function') {
-            await WhatsappBot.sendMessage(to, message);
-            return res.json({ ok: true, status: 'sent' });
+        let targetPhone = to ? String(to).trim() : '';
+        if (!targetPhone) {
+            const db = (typeof WhatsappBot !== 'undefined' && typeof WhatsappBot.getDb === 'function') ? WhatsappBot.getDb() : null;
+            const resolved = await resolveFleetDriverTargets(db, String(fleetId || '-OnPd8HaV1VZWBnYQQX7'), { driverId, driverName });
+            if (resolved.targets.length > 0) {
+                targetPhone = resolved.targets[0].phone;
+            }
         }
-        res.json({ ok: true, status: 'queued', warning: 'Bot no conectado actualmente' });
+        if (!targetPhone) {
+            return res.status(404).json({ ok: false, error: 'No se encontró teléfono de WhatsApp para el destinatario' });
+        }
+        console.log(`📱 [WHATSAPP-SEND] Enviando a ${targetPhone}: "${String(message).substring(0, 50)}..."`);
+        if (typeof WhatsappBot !== 'undefined' && typeof WhatsappBot.sendTextMessage === 'function') {
+            const botRes = await WhatsappBot.sendTextMessage(targetPhone, String(message));
+            if (botRes && botRes.success) {
+                return res.json({ ok: true, status: 'sent', target: targetPhone, messageId: botRes.messageId || null });
+            }
+            return res.status(502).json({ ok: false, status: 'failed', reason: (botRes && (botRes.reason || botRes.error)) || 'bot_error' });
+        }
+        return res.status(503).json({ ok: false, status: 'unavailable', error: 'Bot no disponible' });
     } catch (e) {
         console.error('❌ Error en /api/whatsapp/send:', e.message);
         res.status(500).json({ ok: false, error: e.message });

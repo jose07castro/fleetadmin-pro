@@ -143,7 +143,7 @@ window.DashboardModule = (() => {
             const vcMinWeb = (vcAutoFollow ? liveWebVer : (vcData?.min_version_web || liveWebVer));
             const vcMinAndroid = (vcAutoFollow ? (liveVerInfo?.min_version_android || liveAndroidVer) : (vcData?.min_version_android || liveAndroidVer));
             const vcUpdateMsg = (vcData?.update_message || liveVerInfo?.update_message) || 'Actualización obligatoria requerida para continuar trabajando.';
-            const vcAndroidUrl = (vcData?.android_update_url || liveVerInfo?.android_update_url) || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app';
+            const vcAndroidUrl = (vcData?.android_update_url || liveVerInfo?.android_update_url) || 'https://play.google.com/apps/internaltest/4700301112954605643';
             const vcForceActive = vcData ? (vcData.force_update === true && vcData.force_update_android !== false) : Boolean(liveVerInfo && liveVerInfo.force_update === true);
 
             // Wiring de toggles después del mount
@@ -334,8 +334,12 @@ window.DashboardModule = (() => {
                                 </div>
                             </div>
                             <div class="form-group" style="margin-bottom:var(--space-3);">
-                                <label class="form-label">Enlace de actualización Android (Play Store o APK)</label>
-                                <input type="url" class="form-input" id="vcAndroidUrl" value="${vcAndroidUrl.replace(/"/g, '&quot;')}" placeholder="https://play.google.com/store/apps/details?id=com.fleetadminpro.app">
+                                <label class="form-label">Enlace de actualización Android (Prueba Interna / Play Store)</label>
+                                <input type="url" class="form-input" id="vcAndroidUrl" value="${vcAndroidUrl.replace(/"/g, '&quot;')}" placeholder="https://play.google.com/apps/internaltest/4700301112954605643">
+                                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
+                                    <button type="button" class="btn btn-sm" style="font-size:0.72rem; padding:3px 8px; background:rgba(16,185,129,0.14); color:#6ee7b7; border:1px solid rgba(16,185,129,0.35);" onclick="document.getElementById('vcAndroidUrl').value='https://play.google.com/apps/internaltest/4700301112954605643';">🧪 Link Prueba Interna</button>
+                                    <button type="button" class="btn btn-sm" style="font-size:0.72rem; padding:3px 8px; background:rgba(59,130,246,0.14); color:#93c5fd; border:1px solid rgba(59,130,246,0.35);" onclick="document.getElementById('vcAndroidUrl').value='https://play.google.com/store/apps/details?id=com.fleetadminpro.app';">🏪 Play Store Producción</button>
+                                </div>
                             </div>
                             <div class="form-group" style="margin-bottom:var(--space-3);">
                                 <label class="form-label">Nota de cambios (Aviso al chofer)</label>
@@ -382,6 +386,7 @@ window.DashboardModule = (() => {
                                         <option value="all">🌐 Todos los choferes de la flota</option>
                                     </select>
                                     <button type="button" id="btnDashRestartDriver" class="btn btn-primary btn-sm" onclick="DashboardModule.restartSpecificDriverApp()">🔄 Reiniciar App</button>
+                                    <button type="button" id="btnDashSendUpdateLink" class="btn btn-sm" style="background:linear-gradient(135deg,#10b981,#059669); color:#fff; font-weight:700;" onclick="DashboardModule.sendUpdateLinkWhatsApp()">📲 Enviar Link x WhatsApp</button>
                                 </div>
                             </div>
                         </div>
@@ -1416,7 +1421,7 @@ window.DashboardModule = (() => {
         }
         let minWeb = (document.getElementById('vcMinWeb')?.value || '').replace(/^v/i, '').trim();
         let minAndroid = (document.getElementById('vcMinAndroid')?.value || '').replace(/^v/i, '').trim();
-        const androidUrl = (document.getElementById('vcAndroidUrl')?.value || '').trim() || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app';
+        const androidUrl = (document.getElementById('vcAndroidUrl')?.value || '').trim() || 'https://play.google.com/apps/internaltest/4700301112954605643';
         const updateMsg = (document.getElementById('vcUpdateMessage')?.value || '').trim();
         const forceEl = document.getElementById('vcForceUpdate');
         const forceUpdate = forceEl ? !!forceEl.checked : false;
@@ -1600,6 +1605,54 @@ window.DashboardModule = (() => {
             Components.showToast('❌ Error enviando orden de reinicio: ' + e.message, 'danger');
         } finally {
             if (btn) { btn.disabled = false; btn.textContent = '🔄 Reiniciar App'; }
+        }
+    }
+
+    async function sendUpdateLinkWhatsApp() {
+        if (!Auth.isOwner()) {
+            Components.showToast('Solo el Administrador puede enviar enlaces de actualización.', 'danger');
+            return;
+        }
+        const sel = document.getElementById('dashRestartDriverSelect');
+        const targetId = sel ? sel.value : '';
+        if (!targetId) {
+            Components.showToast('⚠️ Elegí primero un usuario específico o "Todos" de la lista', 'warning');
+            return;
+        }
+        const opt = sel.options[sel.selectedIndex];
+        const targetName = opt?.getAttribute('data-name') || opt?.textContent || targetId;
+        const customUrl = (document.getElementById('vcAndroidUrl')?.value || '').trim();
+        const confirmMsg = targetId === 'all'
+            ? '¿Enviar el enlace oficial de actualización por WhatsApp a TODOS los choferes con número cargado?'
+            : `¿Enviar el enlace oficial de actualización por WhatsApp a "${targetName}"?`;
+        if (!confirm(confirmMsg)) return;
+
+        const btn = document.getElementById('btnDashSendUpdateLink');
+        if (btn) { btn.disabled = true; btn.textContent = '⏳ Enviando WhatsApp...'; }
+        try {
+            const fleetId = Auth.getFleetId() || '-OnPd8HaV1VZWBnYQQX7';
+            const serverOrigin = (window.location.protocol === 'file:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+                ? 'https://fleetadmin-web-nueva.onrender.com'
+                : window.location.origin;
+            const resp = await fetch(`${serverOrigin}/api/bot/send-update-link`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ driverId: targetId, driverName: targetName, fleetId, updateUrl: customUrl })
+            });
+            const json = await resp.json();
+            if (resp.ok && json && json.ok && json.sent && json.sent.length > 0) {
+                const who = json.sent.map(x => `${x.name} (${x.phone})`).join(', ');
+                Components.showToast(`📲 Link enviado por WhatsApp a: ${who}`, 'success');
+            } else {
+                const msg = (json && json.missingPhone && json.missingPhone.length)
+                    ? `Sin número de WhatsApp en Firebase para: ${json.missingPhone.join(', ')}`
+                    : ((json && json.error) || 'No se pudo enviar por WhatsApp');
+                Components.showToast(`⚠️ ${msg}`, 'warning');
+            }
+        } catch (e) {
+            Components.showToast('❌ Error de conexión al enviar WhatsApp: ' + e.message, 'danger');
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = '📲 Enviar Link x WhatsApp'; }
         }
     }
 
@@ -1808,5 +1861,5 @@ window.DashboardModule = (() => {
         reader.readAsDataURL(file);
     }
 
-    return { render, showUsers, addUser, saveNewUser, editUser, saveEditUser, changeUserPhoto, saveUserPhoto, deleteUser, confirmDeleteUser, saveAnnouncement, saveAnnouncementOwner, bumpVersionInput, previewForceUpdate, publishVersionControl, togglePlayStoreForceUpdate, restartSpecificDriverApp, showGlobalUsers, filterGlobalUsers, renderGlobalUsersList, handleLicensePhoto };
+    return { render, showUsers, addUser, saveNewUser, editUser, saveEditUser, changeUserPhoto, saveUserPhoto, deleteUser, confirmDeleteUser, saveAnnouncement, saveAnnouncementOwner, bumpVersionInput, previewForceUpdate, publishVersionControl, togglePlayStoreForceUpdate, restartSpecificDriverApp, sendUpdateLinkWhatsApp, showGlobalUsers, filterGlobalUsers, renderGlobalUsersList, handleLicensePhoto };
 })();
