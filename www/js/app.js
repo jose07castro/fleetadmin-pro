@@ -276,6 +276,7 @@ const App = (() => {
     let _forcedUpdateTargetUrl = 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app';
     let _forcedUpdateMinVersion = LOCAL_APP_VERSION;
     let _forcedUpdateIsPreview = false;
+    let _forcedUpdateAllowWebLock = false;
     let _forcedUpdateGuardsInstalled = false;
 
     // Hot Update en vivo vía /version.json (Web/PWA y Android, sin pérdida de sesión/turno)
@@ -367,6 +368,80 @@ const App = (() => {
         }
     }
 
+    async function _forceCleanReloadRedirect(opts = {}) {
+        if (typeof window !== 'undefined' && window.FleetUpdateReloader && typeof window.FleetUpdateReloader.forceCleanReload === 'function') {
+            return window.FleetUpdateReloader.forceCleanReload(opts);
+        }
+
+        const btn = opts.button || null;
+        const statusEl = opts.statusEl || null;
+        if (btn) {
+            if (!opts.bypassLock && btn.dataset && btn.dataset.updating === '1') return false;
+            if (btn.dataset) btn.dataset.updating = '1';
+            btn.disabled = true;
+            btn.textContent = opts.loadingText || '⏳ Actualizando...';
+            if (btn.style) {
+                btn.style.opacity = '0.85';
+                btn.style.pointerEvents = 'none';
+            }
+        }
+        if (statusEl) {
+            statusEl.textContent = opts.statusText || 'Limpiando caché y recargando la última versión...';
+        }
+
+        const timeoutMs = (typeof opts.timeoutMs === 'number' && opts.timeoutMs > 0) ? opts.timeoutMs : 2000;
+        let navigated = false;
+        const buildTargetUrl = () => {
+            try {
+                const loc = window.location;
+                if (loc.origin && loc.origin !== 'null') {
+                    return `${loc.origin}${loc.pathname || '/'}?v=${Date.now()}`;
+                }
+                const u = new URL(loc.href);
+                u.search = `?v=${Date.now()}`;
+                return u.toString();
+            } catch (_) {
+                return `?v=${Date.now()}`;
+            }
+        };
+        const navigateNow = () => {
+            if (navigated) return;
+            navigated = true;
+            try {
+                window.location.replace(buildTargetUrl());
+            } catch (_) {
+                try { window.location.reload(true); } catch (__e) { try { window.location.reload(); } catch (___e) {} }
+            }
+        };
+
+        const hardTimer = setTimeout(navigateNow, timeoutMs);
+
+        try {
+            if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker) {
+                const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
+                await Promise.all((regs || []).map(async (r) => {
+                    try { if (r && r.waiting) r.waiting.postMessage({ type: 'SKIP_WAITING' }); } catch (_) {}
+                    try { if (r && r.active) r.active.postMessage({ type: 'CLEAR_ALL_CACHES' }); } catch (_) {}
+                    try { if (r && typeof r.unregister === 'function') await r.unregister(); } catch (_) {}
+                }));
+            }
+        } catch (_) {}
+
+        try {
+            if (typeof window !== 'undefined' && 'caches' in window && window.caches) {
+                const keys = await window.caches.keys().catch(() => []);
+                await Promise.all((keys || []).map(k => window.caches.delete(k).catch(() => {})));
+            }
+        } catch (_) {}
+
+        if (opts.delayMs && opts.delayMs > 0 && !navigated) {
+            await new Promise(resolve => setTimeout(resolve, opts.delayMs));
+        }
+        clearTimeout(hardTimer);
+        navigateNow();
+        return true;
+    }
+
     async function _performCleanHotReload(targetVersion) {
         if (_hotUpdateInProgress) return false;
         _hotUpdateInProgress = true;
@@ -380,38 +455,7 @@ const App = (() => {
         _markHotUpdateAttempt(targetVersion);
         _showHotUpdateNotice(targetVersion, false);
 
-        try {
-            if (typeof window !== 'undefined' && 'caches' in window && window.caches) {
-                const keys = await window.caches.keys();
-                await Promise.all(keys.map(k => window.caches.delete(k)));
-            }
-        } catch (_) {}
-
-        try {
-            if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker) {
-                const regs = await navigator.serviceWorker.getRegistrations();
-                await Promise.all(regs.map(async (r) => {
-                    try {
-                        if (r.waiting) r.waiting.postMessage({ type: 'SKIP_WAITING' });
-                        if (r.active) r.active.postMessage({ type: 'CLEAR_ALL_CACHES' });
-                        await r.update();
-                    } catch (_) {}
-                }));
-            }
-        } catch (_) {}
-
-        await new Promise(resolve => setTimeout(resolve, 900));
-
-        try {
-            if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
-                window.location.reload(true);
-            }
-        } catch (_) {
-            if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
-                window.location.reload();
-            }
-        }
-        return true;
+        return _forceCleanReloadRedirect({ delayMs: 600, timeoutMs: 2000 });
     }
 
     function _ensureDeferredHotUpdateWatcher() {
@@ -927,38 +971,11 @@ const App = (() => {
             }
         } catch (_) {}
 
-        // PASO 2: Limpiar caché/Service Worker y recargar
-        try {
-            if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-                const regs = await navigator.serviceWorker.getRegistrations();
-                await Promise.all(regs.map(async (r) => {
-                    try { await r.update(); } catch (_) {}
-                    try { await r.unregister(); } catch (_) {}
-                }));
-            }
-        } catch (_) {}
-
-        try {
-            if (typeof window !== 'undefined' && 'caches' in window && window.caches) {
-                const names = await window.caches.keys();
-                await Promise.all(names.map(n => window.caches.delete(n)));
-            }
-        } catch (_) {}
-
+        // PASO 2: Limpiar caché/Service Worker y recargar limpiamente (conservando sesión y turno activo)
         if (typeof Components !== 'undefined' && typeof Components.showToast === 'function') {
             Components.showToast('🔄 Actualizando sistema por orden del Administrador...', 'info');
         }
-        setTimeout(() => {
-            try {
-                if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
-                    window.location.reload(true);
-                }
-            } catch (_) {
-                if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
-                    window.location.reload();
-                }
-            }
-        }, 350);
+        await _forceCleanReloadRedirect({ delayMs: 350, timeoutMs: 2000 });
     }
 
     function _initRemoteRestartListener() {
@@ -2022,32 +2039,7 @@ const App = (() => {
         } catch (_) {}
 
         console.log(`🌐 [WEB-UPDATE] Nueva versión web v${verKey} detectada. Limpiando caché y recargando automáticamente sin bloqueo de Play Store...`);
-        try {
-            if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-                const regs = await navigator.serviceWorker.getRegistrations();
-                await Promise.all(regs.map(async (r) => {
-                    try { await r.update(); } catch (_) {}
-                    try { await r.unregister(); } catch (_) {}
-                }));
-            }
-        } catch (_) {}
-        try {
-            if (typeof window !== 'undefined' && 'caches' in window) {
-                const keys = await caches.keys();
-                await Promise.all(keys.map(k => caches.delete(k)));
-            }
-        } catch (_) {}
-        try {
-            if (typeof window !== 'undefined' && window.location) {
-                const url = new URL(window.location.href);
-                url.searchParams.set('_u', String(Date.now()));
-                window.location.replace(url.toString());
-                return true;
-            }
-        } catch (_) {
-            try { window.location.reload(); } catch (__e) {}
-        }
-        return true;
+        return _forceCleanReloadRedirect({ timeoutMs: 2000 });
     }
 
     function _getNativeVersionCode() {
@@ -2142,7 +2134,7 @@ const App = (() => {
         } catch (_) {}
 
         // 3. Tono y locución nativa en Android + bloqueo del botón físico Atrás
-        if (!isPreview && _isNativeAndroidEnv() && typeof window.NativeServiceBridge.setForceUpdateLocked === 'function') {
+        if (!isPreview && _isNativeAndroidEnv() && window.NativeServiceBridge && typeof window.NativeServiceBridge.setForceUpdateLocked === 'function') {
             try {
                 window.NativeServiceBridge.setForceUpdateLocked(true, String(updateMessage || ''), String(targetUrl || ''));
             } catch (e) {
@@ -2219,12 +2211,13 @@ const App = (() => {
         if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
         _forcedUpdateActive = false;
         _forcedUpdateIsPreview = false;
+        _forcedUpdateAllowWebLock = false;
         _lastUpdateSoundKey = '';
         if (_forcedUpdateRecheckTimer) {
             clearInterval(_forcedUpdateRecheckTimer);
             _forcedUpdateRecheckTimer = null;
         }
-        if (_isNativeAndroidEnv() && typeof window.NativeServiceBridge.setForceUpdateLocked === 'function') {
+        if (_isNativeAndroidEnv() && window.NativeServiceBridge && typeof window.NativeServiceBridge.setForceUpdateLocked === 'function') {
             try { window.NativeServiceBridge.setForceUpdateLocked(false, '', ''); } catch (_) {}
         }
     }
@@ -2475,11 +2468,17 @@ const App = (() => {
 
         _forcedUpdateActive = true;
         _forcedUpdateIsPreview = !!isPreview;
+        _forcedUpdateAllowWebLock = !!allowWebLock;
         _forcedUpdateTargetUrl = String(playStoreUrl || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app');
         _forcedUpdateMinVersion = String(minVersion || LOCAL_APP_VERSION);
         if (!isPreview) {
             _startForcedUpdateRecheckLoop();
         }
+        try {
+            if (document.activeElement && typeof document.activeElement.blur === 'function') {
+                document.activeElement.blur();
+            }
+        } catch (_) {}
 
         const safeMsg = (updateMessage || 'Hay una nueva versión obligatoria disponible con mejoras importantes para la flota.')
             .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
@@ -2519,10 +2518,10 @@ const App = (() => {
             document.body.appendChild(overlay);
         }
 
-        overlay.style.cssText = 'position:fixed; inset:0; z-index:2147483647; background:rgba(2, 6, 23, 0.97); backdrop-filter:blur(10px); display:flex; align-items:center; justify-content:center; padding:20px; font-family:Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color:#f8fafc; overflow-y:auto;';
+        overlay.style.cssText = 'position:fixed; inset:0; z-index:2147483647 !important; pointer-events:auto !important; touch-action:manipulation !important; background:rgba(2, 6, 23, 0.97); backdrop-filter:blur(10px); display:flex; align-items:center; justify-content:center; padding:20px; font-family:Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color:#f8fafc; overflow-y:auto;';
 
         overlay.innerHTML = `
-            <div role="dialog" aria-modal="true" style="max-width:440px; width:100%; text-align:center; padding:34px 26px; background:linear-gradient(160deg, #0f172a 0%, #1e1b4b 100%); border:2px solid #facc15; border-radius:24px; box-shadow:0 28px 60px rgba(0,0,0,0.85), 0 0 40px rgba(250,204,21,0.22); animation:fuScaleIn 0.32s cubic-bezier(0.16, 1, 0.3, 1);">
+            <div role="dialog" aria-modal="true" style="position:relative; z-index:2; pointer-events:auto !important; max-width:440px; width:100%; text-align:center; padding:34px 26px; background:linear-gradient(160deg, #0f172a 0%, #1e1b4b 100%); border:2px solid #facc15; border-radius:24px; box-shadow:0 28px 60px rgba(0,0,0,0.85), 0 0 40px rgba(250,204,21,0.22); animation:fuScaleIn 0.32s cubic-bezier(0.16, 1, 0.3, 1);">
                 <div style="font-size:60px; margin-bottom:14px; animation:fuFloat 2.8s ease-in-out infinite; display:inline-block;">🚨</div>
                 <div style="display:inline-block; background:#facc15; color:#0f172a; font-size:11px; font-weight:900; letter-spacing:1.2px; padding:4px 12px; border-radius:999px; text-transform:uppercase; margin-bottom:14px;">
                     ${isNative ? 'ANDROID • ACTUALIZACIÓN REQUERIDA' : 'WEB / PWA • ACTUALIZACIÓN REQUERIDA'}
@@ -2536,7 +2535,7 @@ const App = (() => {
                     <span style="background:rgba(239,68,68,0.18); color:#fca5a5; border:1px solid rgba(239,68,68,0.4); padding:6px 12px; border-radius:10px;">Tu versión: v${currentVersion}</span>
                     <span style="background:rgba(34,197,94,0.18); color:#86efac; border:1px solid rgba(34,197,94,0.4); padding:6px 12px; border-radius:10px;">Requerida: v${minVersion}</span>
                 </div>
-                <button id="btnForceUpdateNow" type="button" onclick="App.executeForcedUpdate()" style="display:flex; align-items:center; justify-content:center; gap:10px; width:100%; padding:18px 20px; background:linear-gradient(135deg, #facc15 0%, #f59e0b 100%); color:#0f172a; border-radius:16px; font-weight:900; font-size:17px; letter-spacing:0.4px; border:none; outline:none; cursor:pointer; animation:fuPulseBtn 2s infinite;">
+                <button id="btnForceUpdateNow" type="button" onclick="App.executeForcedUpdate()" style="position:relative; z-index:5; pointer-events:auto !important; touch-action:manipulation !important; -webkit-tap-highlight-color:transparent; display:flex; align-items:center; justify-content:center; gap:10px; width:100%; padding:18px 20px; background:linear-gradient(135deg, #facc15 0%, #f59e0b 100%); color:#0f172a; border-radius:16px; font-weight:900; font-size:17px; letter-spacing:0.4px; border:none; outline:none; cursor:pointer; animation:fuPulseBtn 2s infinite;">
                     🚀 ACTUALIZAR AHORA
                 </button>
                 <div id="forceUpdateProgressNote" style="margin-top:14px; font-size:12px; color:#cbd5e1; line-height:1.45;">
@@ -2577,50 +2576,74 @@ const App = (() => {
 
         const btn = document.getElementById('btnForceUpdateNow');
         const note = document.getElementById('forceUpdateProgressNote');
+        if (btn && btn.dataset && btn.dataset.updating === '1') return;
 
-        if (_isNativeAndroidEnv()) {
-            const url = _forcedUpdateTargetUrl || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app';
-            if (note) note.textContent = '📲 Abriendo enlace oficial de actualización... El bloqueo seguirá activo hasta instalar la nueva versión.';
-            if (typeof window.NativeServiceBridge.openForceUpdateUrl === 'function') {
-                window.NativeServiceBridge.openForceUpdateUrl(url);
-            } else {
-                window.open(url, '_blank', 'noopener,noreferrer');
+        if (_isNativeAndroidEnv() && !_forcedUpdateAllowWebLock) {
+            if (btn) {
+                if (btn.dataset) btn.dataset.updating = '1';
+                btn.disabled = true;
+                btn.textContent = '⏳ Actualizando...';
+                if (btn.style) btn.style.opacity = '0.85';
             }
+            const url = _forcedUpdateTargetUrl || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app';
+            if (note) note.textContent = '📲 Abriendo actualización oficial y limpiando cachés...';
+
+            // Limpiar SW y cachés estáticos en paralelo (sin borrar localStorage/sessionStorage)
+            try {
+                if (typeof window !== 'undefined' && window.FleetUpdateReloader && typeof window.FleetUpdateReloader.clearSwAndCaches === 'function') {
+                    window.FleetUpdateReloader.clearSwAndCaches().catch(() => {});
+                }
+            } catch (_) {}
+
+            let launchedStore = false;
+            try {
+                const bridge = (typeof window !== 'undefined') ? window.NativeServiceBridge : null;
+                if (bridge && typeof bridge.openForceUpdateUrl === 'function') {
+                    bridge.openForceUpdateUrl(url);
+                    launchedStore = true;
+                } else if (bridge && typeof bridge.triggerImmediatePlayStoreUpdate === 'function') {
+                    bridge.triggerImmediatePlayStoreUpdate(url);
+                    launchedStore = true;
+                } else if (typeof window !== 'undefined' && typeof window.open === 'function') {
+                    window.open(url, '_blank', 'noopener,noreferrer');
+                    launchedStore = true;
+                }
+            } catch (bridgeErr) {
+                console.warn('⚠️ Error abriendo tienda en Android, ejecutando recarga limpia de respaldo:', bridgeErr);
+            }
+
+            if (!launchedStore) {
+                return _forceCleanReloadRedirect({
+                    button: btn,
+                    bypassLock: true,
+                    statusEl: note,
+                    loadingText: '⏳ Actualizando...',
+                    statusText: 'Limpiando caché y recargando la última versión...',
+                    timeoutMs: 2000
+                });
+            }
+
+            // Re-habilitar el botón tras 2.5s por si el chofer vuelve de Play Store sin finalizar aún
+            setTimeout(() => {
+                if (btn && document.body && document.body.contains(btn)) {
+                    if (btn.dataset) btn.dataset.updating = '0';
+                    btn.disabled = false;
+                    btn.textContent = '🚀 ACTUALIZAR AHORA';
+                    if (btn.style) btn.style.opacity = '1';
+                }
+            }, 2500);
             return;
         }
 
-        // Web / PWA: desregistrar todos los Service Workers, vaciar caches y recargar desde red
-        if (btn) {
-            btn.disabled = true;
-            btn.textContent = '⏳ Limpiando caché y actualizando...';
-        }
-        if (note) note.textContent = '🔄 Desregistrando Service Workers y borrando cachés antiguas...';
-
-        try {
-            if ('serviceWorker' in navigator) {
-                const regs = await navigator.serviceWorker.getRegistrations();
-                await Promise.all(regs.map(r => r.unregister()));
-            }
-        } catch (swErr) {
-            console.warn('⚠️ Error desregistrando Service Workers:', swErr);
-        }
-
-        try {
-            if ('caches' in window) {
-                const cacheKeys = await caches.keys();
-                await Promise.all(cacheKeys.map(k => caches.delete(k)));
-            }
-        } catch (cacheErr) {
-            console.warn('⚠️ Error borrando caches:', cacheErr);
-        }
-
-        try {
-            const url = new URL(window.location.href);
-            url.searchParams.set('_u', String(Date.now()));
-            window.location.replace(url.toString());
-        } catch (_) {
-            try { window.location.reload(true); } catch (__e) { window.location.reload(); }
-        }
+        // Web / PWA o respaldo Capacitor sin Play Store:
+        // Desactivar botón -> "Actualizando..." -> limpiar SW + cachés (máx 2s) -> location.replace con ?v=
+        return _forceCleanReloadRedirect({
+            button: btn,
+            statusEl: note,
+            loadingText: '⏳ Actualizando...',
+            statusText: '🔄 Limpiando caché y recargando la última versión...',
+            timeoutMs: 2000
+        });
     }
 
     function previewForceUpdateModal(opts = {}) {
