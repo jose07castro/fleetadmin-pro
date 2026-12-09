@@ -5017,9 +5017,9 @@ app.post('/api/bot/send-update-link', async (req, res) => {
             ));
             const botRes = await WhatsappBot.sendTextMessage(t.phone, text);
             if (botRes && botRes.success) {
-                sent.push({ id: t.id, name: t.name, phone: t.phone, messageId: botRes.messageId || null });
+                sent.push({ id: t.id, name: t.name, phone: t.phone, targetJid: botRes.targetJid || null, messageId: botRes.messageId || null });
             } else {
-                failed.push({ id: t.id, name: t.name, phone: t.phone, reason: (botRes && (botRes.reason || botRes.error)) || 'send_failed' });
+                failed.push({ id: t.id, name: t.name, phone: t.phone, reason: (botRes && (botRes.reason || botRes.error)) || 'send_failed', triedJids: botRes?.triedJids || undefined });
             }
         }
 
@@ -5057,9 +5057,9 @@ app.post('/api/whatsapp/send', async (req, res) => {
         if (typeof WhatsappBot !== 'undefined' && typeof WhatsappBot.sendTextMessage === 'function') {
             const botRes = await WhatsappBot.sendTextMessage(targetPhone, String(message));
             if (botRes && botRes.success) {
-                return res.json({ ok: true, status: 'sent', target: targetPhone, messageId: botRes.messageId || null });
+                return res.json({ ok: true, status: 'sent', target: targetPhone, targetJid: botRes.targetJid || null, messageId: botRes.messageId || null });
             }
-            return res.status(502).json({ ok: false, status: 'failed', reason: (botRes && (botRes.reason || botRes.error)) || 'bot_error' });
+            return res.status(502).json({ ok: false, status: 'failed', reason: (botRes && (botRes.reason || botRes.error)) || 'bot_error', triedJids: botRes?.triedJids || undefined });
         }
         return res.status(503).json({ ok: false, status: 'unavailable', error: 'Bot no disponible' });
     } catch (e) {
