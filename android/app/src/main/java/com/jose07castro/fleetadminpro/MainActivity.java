@@ -73,21 +73,14 @@ public class MainActivity extends BridgeActivity {
         // v1.2.175: Se remueve la solicitud automática de permisos en onCreate para cumplir con la política
         // de 'Divulgación Destacada' de Google Play (se solicita desde JS tras mostrar el cartel explicativo).
 
-        // Capturar referencia al WebView de forma segura
+        // Capturar referencia al WebView y registrar NativeServiceBridge sincrónicamente
+        // para garantizar disponibilidad inmediata incluso al cargar server.url en vivo (Render).
         try {
             if (this.bridge != null && this.bridge.getWebView() != null) {
-                this.bridge.getWebView().post(() -> {
-                    try {
-                        webView = this.bridge.getWebView();
-                        if (webView != null) {
-                            webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
-                            webView.addJavascriptInterface(new NativeServiceBridge(), "NativeServiceBridge");
-                            Log.i(TAG, "✅ NativeServiceBridge registrado en el WebView");
-                        }
-                    } catch (Exception e) {
-                        Log.e(TAG, "⚠️ Error configurando WebView post: " + e.getMessage());
-                    }
-                });
+                webView = this.bridge.getWebView();
+                webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
+                webView.addJavascriptInterface(new NativeServiceBridge(), "NativeServiceBridge");
+                Log.i(TAG, "✅ NativeServiceBridge registrado sincrónicamente en el WebView");
             }
         } catch (Exception e) {
             Log.e(TAG, "⚠️ Error obteniendo WebView en onCreate: " + e.getMessage());

@@ -256,7 +256,7 @@ if (window.location.hostname === 'localhost' ||
    ============================================ */
 
 const App = (() => {
-    const LOCAL_APP_VERSION = '1.2.258';
+    const LOCAL_APP_VERSION = '1.2.259';
     window.APP_VERSION = LOCAL_APP_VERSION;
 
     let _lastResumeTime = 0; // Top-level App IIFE
@@ -637,12 +637,7 @@ const App = (() => {
             } catch (_) {}
         }
 
-        let appVersion = 'v' + LOCAL_APP_VERSION;
-        try {
-            if (typeof window.NativeServiceBridge !== 'undefined' && window.NativeServiceBridge.getAppVersionName) {
-                appVersion = 'v' + window.NativeServiceBridge.getAppVersionName();
-            }
-        } catch (_) {}
+        const appVersion = 'v' + _getLocalAppVersion();
 
         const hbPayload = {
             last_heartbeat: now,
@@ -901,12 +896,20 @@ const App = (() => {
 
         const localVer = _getLocalAppVersion();
         const isNative = _isNativeAndroidEnv();
+        const isLiveShell = _isLiveRemoteAndroidShell();
+        const localNativeCode = isNative ? _getNativeVersionCode() : 0;
         const driverNameStr = (typeof Auth !== 'undefined' && Auth.getUserName) ? Auth.getUserName() : '';
         const minAndroid = String(cmd.min_version_android || _latestVersionControlData?.min_version_android || '').replace(/^v/i, '').trim();
+        const minAndroidCode = parseInt(cmd.min_version_code_android || _latestVersionControlData?.min_version_code_android || 0, 10) || 0;
+        const needsNativeStoreUpdate = isNative && (
+            !isLiveShell
+                ? Boolean(minAndroid && _compareSemver(localVer, minAndroid) < 0)
+                : Boolean(minAndroidCode > 0 && localNativeCode > 0 && localNativeCode < minAndroidCode)
+        );
 
         // Caso Android nativo desactualizado respecto a Google Play (solo si el administrador activó force_update)
         const forceUpdateActive = (cmd.force_update === true) || (_latestVersionControlData?.force_update === true && cmd.force_update !== false);
-        if (forceUpdateActive && isNative && minAndroid && _compareSemver(localVer, minAndroid) < 0) {
+        if (forceUpdateActive && needsNativeStoreUpdate) {
             const nowMs = Date.now();
             await _confirmRemoteCommandState(ackKeys, cmd, {
                 commandId: cmd.commandId || ('cmd_' + cmdTs),
@@ -967,7 +970,7 @@ const App = (() => {
             if (typeof window !== 'undefined' && window.NativeServiceBridge && typeof window.NativeServiceBridge.restartGpsEngine === 'function') {
                 window.NativeServiceBridge.restartGpsEngine();
             }
-            if (isNative && typeof window !== 'undefined' && window.NativeServiceBridge && typeof window.NativeServiceBridge.triggerImmediatePlayStoreUpdate === 'function') {
+            if (isNative && !isLiveShell && typeof window !== 'undefined' && window.NativeServiceBridge && typeof window.NativeServiceBridge.triggerImmediatePlayStoreUpdate === 'function') {
                 window.NativeServiceBridge.triggerImmediatePlayStoreUpdate('');
             }
         } catch (_) {}
@@ -2027,8 +2030,22 @@ const App = (() => {
         return typeof window !== 'undefined' && typeof window.NativeServiceBridge !== 'undefined';
     }
 
+    // Verdadero cuando la app Android nativa carga la web en vivo desde Render (server.url)
+    // en lugar de los archivos empaquetados en https://localhost/
+    function _isLiveRemoteAndroidShell() {
+        if (!_isNativeAndroidEnv()) return false;
+        try {
+            if (typeof window !== 'undefined' && window.location) {
+                const proto = String(window.location.protocol || '').toLowerCase();
+                const host = String(window.location.hostname || '').toLowerCase();
+                return (proto === 'https:' || proto === 'http:') && host !== 'localhost' && host !== '127.0.0.1';
+            }
+        } catch (_) {}
+        return false;
+    }
+
     async function _autoReloadWebForUpdate(targetMinVer) {
-        if (_isNativeAndroidEnv()) return false;
+        if (_isNativeAndroidEnv() && !_isLiveRemoteAndroidShell()) return false;
         const verKey = String(targetMinVer || LOCAL_APP_VERSION).trim();
         try {
             if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('web_auto_reloaded_ver') === verKey) {
@@ -2039,7 +2056,7 @@ const App = (() => {
             }
         } catch (_) {}
 
-        console.log(`🌐 [WEB-UPDATE] Nueva versión web v${verKey} detectada. Limpiando caché y recargando automáticamente sin bloqueo de Play Store...`);
+        console.log(`🌐 [WEB-UPDATE] Nueva versión en vivo v${verKey} detectada. Limpiando caché y recargando automáticamente sin bloqueo de Play Store...`);
         return _forceCleanReloadRedirect({ timeoutMs: 2000 });
     }
 
@@ -2054,6 +2071,9 @@ const App = (() => {
     }
 
     function _getLocalAppVersion() {
+        if (_isLiveRemoteAndroidShell()) {
+            return LOCAL_APP_VERSION;
+        }
         if (_isNativeAndroidEnv()) {
             try {
                 const nativeVer = window.NativeServiceBridge.getAppVersionName();
@@ -2259,6 +2279,8 @@ const App = (() => {
         _saveVersionControlCache(vcData);
 
         const isNative = _isNativeAndroidEnv();
+        const isLiveShell = _isLiveRemoteAndroidShell();
+        const isBundledAndroid = isNative && !isLiveShell;
         if (vcData.force_update === false || (isNative && vcData.force_update_android === false)) {
             _removePendingUpdateBanner();
             if (!_forcedUpdateIsPreview) {
@@ -2269,7 +2291,7 @@ const App = (() => {
 
         const localVer = _getLocalAppVersion();
         const targetMinVer = String(
-            (isNative ? (vcData.min_version_android || vcData.minVersionName) : (vcData.min_version_web || vcData.minVersionName)) || ''
+            (isBundledAndroid ? (vcData.min_version_android || vcData.minVersionName) : (vcData.min_version_web || vcData.minVersionName)) || ''
         ).replace(/^v/i, '').trim();
 
         if (!targetMinVer) return false;
@@ -2282,7 +2304,7 @@ const App = (() => {
         ).trim();
 
         const needsSemverUpdate = _compareSemver(localVer, targetMinVer) < 0;
-        const minAndroidCode = (isNative && vcData.min_version_code_android && (!vcData.min_version_code_for_name || String(vcData.min_version_code_for_name) === targetMinVer))
+        const minAndroidCode = (isNative && vcData.min_version_code_android && (!vcData.min_version_code_for_name || String(vcData.min_version_code_for_name) === String(vcData.min_version_android || targetMinVer).replace(/^v/i, '').trim()))
             ? parseInt(vcData.min_version_code_android, 10)
             : 0;
         const localNativeCode = isNative ? _getNativeVersionCode() : 0;
@@ -2297,10 +2319,9 @@ const App = (() => {
             return false;
         }
 
-        // WEB / NAVEGADOR MÓVIL: nunca mostrar pantalla de Play Store.
-        // Si está cargando un formulario, esperar con barra amarilla.
-        // Si no está editando: primero intenta recarga automática limpia; si la caché persiste tras recargar, bloquea con botón de limpieza Web.
-        if (!isNative) {
+        // WEB / PWA y ANDROID EN VIVO (server.url) cuando el binario nativo está al día:
+        // nunca mostrar pantalla de Play Store; recargar en caliente limpiando caché.
+        if (!isBundledAndroid && !needsCodeUpdate) {
             if (_isActiveOperationInProgress()) {
                 if (!_forcedUpdateIsPreview) _removeForcedUpdateOverlay();
                 _showPendingUpdateBanner(targetMinVer);
@@ -2387,14 +2408,16 @@ const App = (() => {
     async function checkAppVersion() {
         _installForcedUpdateGuards();
         const isNative = _isNativeAndroidEnv();
+        const isLiveShell = _isLiveRemoteAndroidShell();
+        const isBundledAndroid = isNative && !isLiveShell;
         try {
             const cached = _readVersionControlCache();
             if (cached && cached.force_update === true) {
                 const localVer = _getLocalAppVersion();
-                const minVer = isNative ? cached.min_version_android : cached.min_version_web;
+                const minVer = isBundledAndroid ? cached.min_version_android : cached.min_version_web;
                 if (minVer && _compareSemver(localVer, minVer) < 0) {
                     const blocked = _evaluateVersionControl(cached);
-                    if (isNative && blocked) return false;
+                    if (isBundledAndroid && blocked) return false;
                 }
             }
 
@@ -2429,15 +2452,15 @@ const App = (() => {
                 const localCode = isNative ? _getNativeVersionCode() : 0;
                 const liveWebVer = data.live_web_version ? String(data.live_web_version).replace(/^v/i, '').trim() : '';
 
-                // Si es Web/PWA y Render ya tiene una versión más nueva en vivo, actualizar antes de abrir la app
-                if (!isNative && liveWebVer && _compareSemver(localVer, liveWebVer) < 0) {
+                // Si es Web/PWA o Android en vivo (server.url) y Render tiene una versión más nueva, actualizar en caliente
+                if (!isBundledAndroid && liveWebVer && _compareSemver(localVer, liveWebVer) < 0) {
                     const effectiveWebTarget = (_compareSemver(liveWebVer, vcData.min_version_web) >= 0) ? liveWebVer : vcData.min_version_web;
                     const webVc = { ...vcData, min_version_web: effectiveWebTarget, force_update: true };
                     const blockedWeb = _evaluateVersionControl(webVc);
                     if (blockedWeb) return false;
                 }
 
-                const minTarget = isNative ? vcData.min_version_android : vcData.min_version_web;
+                const minTarget = isBundledAndroid ? vcData.min_version_android : vcData.min_version_web;
                 const codeOutdated = isNative && data.min_required_version_code && localCode > 0 && localCode < Number(data.min_required_version_code);
                 if (vcData.force_update && ((minTarget && _compareSemver(localVer, minTarget) < 0) || codeOutdated)) {
                     const blocked = _evaluateVersionControl(vcData);
@@ -2511,6 +2534,7 @@ const App = (() => {
 
         const isOwnerUser = (typeof Auth !== 'undefined' && typeof Auth.isOwner === 'function' && Auth.isOwner());
         const isNative = _isNativeAndroidEnv();
+        const isStoreUpdateMode = isNative && !allowWebLock;
 
         let overlay = document.getElementById('forced-update-overlay');
         if (!overlay) {
@@ -2525,7 +2549,7 @@ const App = (() => {
             <div role="dialog" aria-modal="true" style="position:relative; z-index:2; pointer-events:auto !important; max-width:440px; width:100%; text-align:center; padding:34px 26px; background:linear-gradient(160deg, #0f172a 0%, #1e1b4b 100%); border:2px solid #facc15; border-radius:24px; box-shadow:0 28px 60px rgba(0,0,0,0.85), 0 0 40px rgba(250,204,21,0.22); animation:fuScaleIn 0.32s cubic-bezier(0.16, 1, 0.3, 1);">
                 <div style="font-size:60px; margin-bottom:14px; animation:fuFloat 2.8s ease-in-out infinite; display:inline-block;">🚨</div>
                 <div style="display:inline-block; background:#facc15; color:#0f172a; font-size:11px; font-weight:900; letter-spacing:1.2px; padding:4px 12px; border-radius:999px; text-transform:uppercase; margin-bottom:14px;">
-                    ${isNative ? 'ANDROID • ACTUALIZACIÓN REQUERIDA' : 'WEB / PWA • ACTUALIZACIÓN REQUERIDA'}
+                    ${isStoreUpdateMode ? 'ANDROID • ACTUALIZACIÓN REQUERIDA' : (isNative ? 'ANDROID EN VIVO • ACTUALIZACIÓN INSTANTÁNEA' : 'WEB / PWA • ACTUALIZACIÓN REQUERIDA')}
                 </div>
                 <h2 style="font-size:25px; font-weight:900; margin:0 0 12px 0; color:#ffffff; letter-spacing:-0.4px;">Actualización Obligatoria</h2>
                 <div style="background:rgba(15, 23, 42, 0.85); border:1px solid rgba(250, 204, 21, 0.35); border-radius:14px; padding:14px 16px; margin-bottom:22px; text-align:left;">
@@ -2540,7 +2564,7 @@ const App = (() => {
                     🚀 ACTUALIZAR AHORA
                 </button>
                 <div id="forceUpdateProgressNote" style="margin-top:14px; font-size:12px; color:#cbd5e1; line-height:1.45;">
-                    ${isNative
+                    ${isStoreUpdateMode
                         ? 'Tocá "ACTUALIZAR AHORA" para abrir la descarga oficial e instalar la última versión. La pantalla permanecerá bloqueada hasta ingresar actualizado.'
                         : 'Tocá "ACTUALIZAR AHORA" para limpiar la caché y descargar la nueva versión al instante.'}
                 </div>
@@ -2759,10 +2783,7 @@ const App = (() => {
         const isEligible = user && (typeof Auth.isUserDriverEligible === 'function' ? Auth.isUserDriverEligible(user) : user.role === 'driver');
         if (!isEligible) return; // Reportar para conductores y admins con esChofer
 
-        let version = 'v' + LOCAL_APP_VERSION; // default
-        if (typeof window.NativeServiceBridge !== 'undefined') {
-            version = 'v' + window.NativeServiceBridge.getAppVersionName();
-        }
+        const version = 'v' + _getLocalAppVersion();
 
         const versionKey = `${user.id}:${version}`;
         if (localStorage.getItem('last_reported_app_version') === versionKey) {

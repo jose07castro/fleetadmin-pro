@@ -1325,7 +1325,7 @@ window.DashboardModule = (() => {
         '1.2.161': 69, '1.2.182': 90, '1.2.228': 152, '1.2.237': 161, '1.2.238': 162,
         '1.2.240': 164, '1.2.241': 165, '1.2.243': 167, '1.2.244': 168, '1.2.245': 169,
         '1.2.246': 170, '1.2.247': 171, '1.2.248': 172, '1.2.249': 173, '1.2.250': 174,
-        '1.2.251': 175, '1.2.253': 176, '1.2.254': 177, '1.2.255': 178, '1.2.258': 180
+        '1.2.251': 175, '1.2.253': 176, '1.2.254': 177, '1.2.255': 178, '1.2.258': 180, '1.2.259': 182
     };
 
     function _resolveAndroidMinVersionCode(minAndroid) {
@@ -1336,6 +1336,8 @@ window.DashboardModule = (() => {
         const parts = clean.split('.').map(n => parseInt(n, 10) || 0);
         const patchNum = parts[2] || 0;
         if (parts[0] === 1 && parts[1] === 2) {
+            // Desde v1.2.259 (code 182), el shell Android carga en vivo desde Render y no exige nuevo AAB por mejoras web
+            if (patchNum >= 259) return 182;
             if (patchNum >= 253) return patchNum - 77;
             if (patchNum >= 240) return patchNum - 76;
         }

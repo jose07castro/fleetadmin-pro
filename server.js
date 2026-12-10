@@ -2994,7 +2994,8 @@ const ANDROID_VERSION_CODE_MAP = {
     '1.2.253': 176,
     '1.2.254': 177,
     '1.2.255': 178,
-    '1.2.258': 180
+    '1.2.258': 180,
+    '1.2.259': 182
 };
 
 function compareSemver(v1, v2) {
@@ -3036,15 +3037,14 @@ function resolveAndroidMinVersionCode(minVersionAndroid, explicitCode) {
     if (cleanVer && Object.prototype.hasOwnProperty.call(ANDROID_VERSION_CODE_MAP, cleanVer)) {
         return ANDROID_VERSION_CODE_MAP[cleanVer];
     }
-    // Si coincide con el versionName compilado actualmente en android/app/build.gradle (> 1.2.258), usar su versionCode real
+    // Desde v1.2.259 (code 182), el shell Android carga en vivo desde Render (server.url):
+    // no adivinar versionCodes mayores al último AAB compilado real en build.gradle.
     const live = _getLivePublishedVersions();
-    if (cleanVer && live.android === cleanVer && live.androidCode > 181) {
-        return live.androidCode;
-    }
     const parts = cleanVer.split('.').map(n => parseInt(n, 10) || 0);
     const patchNum = parts[2] || 0;
     if (parts[0] === 1 && parts[1] === 2) {
-        if (patchNum >= 253) return patchNum - 77;
+        if (patchNum >= 259) return Math.max(182, live.androidCode || 182);
+        if (patchNum >= 253) return Math.min(patchNum - 77, live.androidCode > 0 ? live.androidCode : (patchNum - 77));
         if (patchNum >= 240) return patchNum - 76;
     }
     return 53;
@@ -3060,8 +3060,11 @@ async function syncAutoVersionControlOnBoot(db) {
         if (!autoFollow) return;
 
         const live = _getLivePublishedVersions();
+        // Web y Android en vivo (server.url >= 1.2.259) siguen automáticamente la última versión web publicada en Render.
+        // min_version_android (para APKs viejos empaquetados <= 1.2.258) solo sube cuando el admin lo publica
+        // explícitamente (evita bloquear teléfonos en 1.2.258 antes de subir un nuevo AAB a Play Console).
         const nextWeb = maxSemver(vc.min_version_web, live.web);
-        const nextAndroid = maxSemver(vc.min_version_android, live.android);
+        const nextAndroid = String(vc.min_version_android || live.android).replace(/^v/i, '').trim();
         const explicitForName = (vc.min_version_code_for_name === nextAndroid) ? vc.min_version_code_android : null;
         const nextCode = resolveAndroidMinVersionCode(nextAndroid, explicitForName);
 
@@ -3145,7 +3148,6 @@ app.get('/api/version-check', async (req, res) => {
             } else {
                 if (autoFollow) {
                     minVersionWeb = maxSemver(minVersionWeb, live.web);
-                    minVersionAndroid = maxSemver(minVersionAndroid, live.android);
                     minVersionName = minVersionAndroid;
                 }
                 const vcExplicit = (vc && vc.min_version_code_for_name === minVersionAndroid) ? vc.min_version_code_android : null;
