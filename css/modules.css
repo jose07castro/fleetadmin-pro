@@ -2478,52 +2478,71 @@
 .radar-map {
     flex: 1;
     width: 100%;
-    background: #1e293b;
+    background: #0f172a;
 }
 
 /* ============================================================ */
-/* SUPRESIÓN DE CARTELES Y MARCAS DE AGUA DE GOOGLE MAPS        */
+/* LEAFLET MAP ENGINE + SELECTOR DE CAPAS (OSCURO/CLARO/SATÉLITE) */
 /* ============================================================ */
-/* 1. Ocultar la capa gris y la marca de agua 'For development purposes only' */
-.gm-style-pbc,
-div.gm-style-pbc,
-div[class*="gm-style-pbc"] {
-    display: none !important;
-    opacity: 0 !important;
-    pointer-events: none !important;
-    visibility: hidden !important;
+.fleet-leaflet-div-icon {
+    background: transparent !important;
+    border: none !important;
 }
 
-/* 2. Ocultar carteles de error y diálogos nativos de Google Maps */
-.gm-err-container,
-.gm-err-content,
-.gm-err-icon,
-.gm-err-title,
-.gm-err-message,
-.gm-err-autocomplete,
-div[class*="gm-err"] {
-    display: none !important;
-    opacity: 0 !important;
-    visibility: hidden !important;
-    pointer-events: none !important;
+.fleet-map-layer-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 12px;
+    border-radius: 999px;
+    font-family: inherit;
+    font-size: 0.78rem;
+    font-weight: 700;
+    cursor: pointer;
+    border: 1.5px solid rgba(148, 163, 184, 0.4);
+    background: rgba(15, 23, 42, 0.88);
+    color: #f8fafc;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    transition: transform 0.14s ease, background-color 0.2s ease, color 0.2s ease;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
 }
 
-/* 3. Ocultar diálogos y modales creados en los contenedores de mapas */
-#radarMap div:has(> .gm-err-container),
-#radarMap div:has(> .gm-err-content),
-#radarMap div:has(> button.dismissButton),
-#live-map div:has(> .gm-err-container),
-#live-map div:has(> .gm-err-content),
-#live-map div:has(> button.dismissButton) {
-    display: none !important;
-    opacity: 0 !important;
-    pointer-events: none !important;
+.fleet-map-layer-btn:hover {
+    transform: translateY(-1px);
+    border-color: rgba(99, 102, 241, 0.75);
 }
 
-/* 4. Ocultar botón 'Aceptar' suelto del modal */
-#radarMap button.dismissButton,
-#live-map button.dismissButton {
-    display: none !important;
+.fleet-map-layer-btn:active {
+    transform: scale(0.96);
+}
+
+.fleet-map-layer-btn.layer-light {
+    background: rgba(255, 255, 255, 0.94);
+    color: #0f172a;
+    border-color: rgba(15, 23, 42, 0.2);
+}
+
+.fleet-map-layer-btn.layer-satellite {
+    background: rgba(30, 58, 138, 0.92);
+    color: #e0f2fe;
+    border-color: rgba(56, 189, 248, 0.6);
+}
+
+#live-map .leaflet-control-zoom a,
+#radarMap .leaflet-control-zoom a {
+    background: rgba(15, 23, 42, 0.9);
+    color: #f8fafc;
+    border-color: rgba(148, 163, 184, 0.25);
+}
+
+#live-map .leaflet-popup-content-wrapper,
+#radarMap .leaflet-popup-content-wrapper {
+    border-radius: 12px;
+    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.35);
 }
 
 /* Legend bar */
@@ -4017,16 +4036,12 @@ body.veh-fs-open {
         margin: 0 !important;
     }
 
-    /* Botón flotante para cambiar estilo de mapa reposicionado */
+    /* Botón flotante para cambiar estilo de mapa (arriba a la derecha, discreto) */
     .app-layout.route-gps .app-content > .map-container-wrapper #gpsMapStyleBtn {
-        bottom: 164px !important; /* Justo arriba de las tarjetas de alertas */
-        right: var(--space-4) !important;
-        z-index: 10 !important;
-        background: rgba(30, 41, 59, 0.85) !important;
-        color: white !important;
-        border: 1px solid rgba(255, 255, 255, 0.15) !important;
-        border-radius: var(--radius-md) !important;
-        box-shadow: 0 4px 12px rgba(0,0,0,0.3) !important;
+        top: 12px !important;
+        right: 12px !important;
+        bottom: auto !important;
+        z-index: 1000 !important;
     }
 }
 

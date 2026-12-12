@@ -20,7 +20,7 @@ const RadarModule = (() => {
     let _trackingInterval = null;
     let _watchId = null;
     let _voiceEnabled = localStorage.getItem('radarVoice') !== 'off'; // ON por defecto
-    let _mapStyle = localStorage.getItem('radarMapStyle') || 'dark'; // Estilo por defecto
+    let _mapStyle = (typeof FleetMapEngine !== 'undefined') ? FleetMapEngine.getDefaultLayer() : (localStorage.getItem('fleet_map_layer') || localStorage.getItem('radarMapStyle') || 'dark');
     let _showCameras = localStorage.getItem('radarShowCameras') !== 'off'; // ON por defecto (Fotomultas)
     let _cameraMarkers = [];
     let _visibilityHandler = null;
@@ -29,164 +29,17 @@ const RadarModule = (() => {
     let _queuedPositionsSnapshot = undefined;
     let _fleetMetaCache = { ts: 0, users: [], vehicles: [], beltByVehicle: {} };
 
-    // JSON STYLES PARA GOOGLE MAPS API
-    const GOOGLE_MAP_DARK_STYLE = [
-        { "elementType": "geometry", "stylers": [{ "color": "#1d2d44" }] },
-        { "elementType": "labels.text.fill", "stylers": [{ "color": "#8ec3b9" }] },
-        { "elementType": "labels.text.stroke", "stylers": [{ "color": "#1a3646" }] },
-        { "featureType": "administrative.locality", "elementType": "labels.text.fill", "stylers": [{ "color": "#d59563" }] },
-        { "featureType": "poi", "stylers": [{ "visibility": "off" }] },
-        { "featureType": "road", "elementType": "geometry", "stylers": [{ "color": "#304a7d" }] },
-        { "featureType": "road", "elementType": "labels.text.fill", "stylers": [{ "color": "#9ca5b3" }] },
-        { "featureType": "road.highway", "elementType": "geometry", "stylers": [{ "color": "#746855" }] },
-        { "featureType": "road.highway", "elementType": "labels.text.fill", "stylers": [{ "color": "#f3d19c" }] },
-        { "featureType": "transit", "stylers": [{ "visibility": "off" }] },
-        { "featureType": "water", "elementType": "geometry", "stylers": [{ "color": "#0f172a" }] }
-    ];
-
-    const GOOGLE_MAP_LIGHT_STYLE = [
-        { "featureType": "poi", "stylers": [{ "visibility": "off" }] },
-        { "featureType": "transit", "stylers": [{ "visibility": "simplified" }] }
-    ];
-
     let _HTMLMapMarkerClass = null;
     let _isZooming = false;
     let _zoomResetTimer = null;
 
     function _getHTMLMapMarkerClass() {
         if (_HTMLMapMarkerClass) return _HTMLMapMarkerClass;
-        if (typeof google === 'undefined' || !google.maps || !google.maps.OverlayView) {
-            return null;
-        }
-        
-        _HTMLMapMarkerClass = class extends google.maps.OverlayView {
-            constructor(latlng, html, popupHtml, width = 60, height = 60) {
-                super();
-                this.latlng = latlng;
-                this.html = html;
-                this.popupHtml = popupHtml;
-                this.width = width;
-                this.height = height;
-                // Anclaje explícito al centro geométrico exacto (width/2, height/2)
-                this.anchorX = width / 2;
-                this.anchorY = height / 2;
-                this.pixelOffsetX = 0;
-                this.pixelOffsetY = 0;
-                this.labelDx = 0;
-                this.labelDy = 0;
-                this.baseZIndex = 10;
-                this.div = null;
-                this.isUpdatingPosition = false;
-            }
-            _applyLabelTransformToDom() {
-                if (!this.div) return;
-                const lbl = this.div.querySelector('.radar-car-label');
-                if (lbl) {
-                    lbl.style.setProperty('--label-dx', `${this.labelDx}px`);
-                    lbl.style.setProperty('--label-dy', `${this.labelDy}px`);
-                    if (this.labelDx !== 0 || this.labelDy !== 0) {
-                        lbl.classList.add('label-offset-active');
-                    } else {
-                        lbl.classList.remove('label-offset-active');
-                    }
-                }
-            }
-            onAdd() {
-                this.div = document.createElement('div');
-                this.div.style.position = 'absolute';
-                this.div.style.width = this.width + 'px';
-                this.div.style.height = this.height + 'px';
-                this.div.style.boxSizing = 'border-box';
-                this.div.style.cursor = 'pointer';
-                this.div.style.zIndex = String(this.baseZIndex);
-                this.div.style.transition = 'none'; // v166: Sin transición por defecto para evitar rezago en drag/zoom
-                this.div.innerHTML = this.html;
-                this._applyLabelTransformToDom();
-
-                this.div.addEventListener('mouseenter', () => {
-                    if (this.div) this.div.style.zIndex = '950';
-                });
-                this.div.addEventListener('mouseleave', () => {
-                    if (this.div) this.div.style.zIndex = String(this.baseZIndex);
-                });
-                if (this.popupHtml) {
-                    this.div.addEventListener('click', () => {
-                        this.openPopup();
-                    });
-                }
-                this.getPanes().overlayMouseTarget.appendChild(this.div);
-            }
-            draw() {
-                if (!this.div) return;
-                const proj = typeof this.getProjection === 'function' ? this.getProjection() : null;
-                const pos = proj ? proj.fromLatLngToDivPixel(this.latlng) : null;
-                if (pos) {
-                    if (_isZooming || !this.isUpdatingPosition) {
-                        this.isUpdatingPosition = false;
-                        this.div.style.transition = 'none'; // Instantáneo al arrastrar/hacer zoom el mapa
-                    } else {
-                        this.div.style.transition = 'left 2s linear, top 2s linear'; // Solo al cambiar posición de GPS
-                    }
-                    this.div.style.left = (pos.x - this.anchorX + this.pixelOffsetX) + 'px';
-                    this.div.style.top = (pos.y - this.anchorY + this.pixelOffsetY) + 'px';
-                }
-            }
-            onRemove() {
-                if (this.div) {
-                    if (this.div.parentNode) this.div.parentNode.removeChild(this.div);
-                    this.div = null;
-                }
-            }
-            setPosition(latlng) {
-                this.latlng = latlng;
-                this.isUpdatingPosition = !_isZooming;
-                this.draw();
-                // Limpiar el flag después de que inicie la transición
-                setTimeout(() => {
-                    this.isUpdatingPosition = false;
-                }, 100);
-            }
-            setHtml(html) {
-                this.html = html;
-                if (this.div) {
-                    this.div.innerHTML = html;
-                    this._applyLabelTransformToDom();
-                }
-            }
-            setPopupContent(content) {
-                this.popupHtml = content;
-            }
-            setVisualClusterStyle({ carDx = 0, carDy = 0, labelDx = 0, labelDy = 0, zIndex = 10 } = {}) {
-                const posOffsetChanged = (this.pixelOffsetX !== carDx || this.pixelOffsetY !== carDy);
-                this.pixelOffsetX = carDx;
-                this.pixelOffsetY = carDy;
-                this.labelDx = labelDx;
-                this.labelDy = labelDy;
-                this.baseZIndex = zIndex;
-                if (this.div) {
-                    this.div.style.zIndex = String(zIndex);
-                    this._applyLabelTransformToDom();
-                    if (posOffsetChanged) {
-                        this.isUpdatingPosition = false;
-                        this.draw();
-                    }
-                }
-            }
-            openPopup() {
-                if (!this.popupHtml) return;
-                if (window._activeInfoWindow) window._activeInfoWindow.close();
-                const iw = new google.maps.InfoWindow({
-                    content: this.popupHtml,
-                    pixelOffset: new google.maps.Size(0, -this.anchorY)
-                });
-                iw.setPosition(this.latlng);
-                iw.open(this.getMap());
-                window._activeInfoWindow = iw;
-            }
-            getPosition() {
-                return this.latlng;
-            }
-        };
+        if (typeof FleetMapEngine === 'undefined') return null;
+        _HTMLMapMarkerClass = FleetMapEngine.createHtmlMarkerClass({
+            labelSelector: '.radar-car-label',
+            useCssVars: true
+        });
         return _HTMLMapMarkerClass;
     }
 
@@ -213,28 +66,6 @@ const RadarModule = (() => {
         container.id = 'radarFullscreen';
         container.className = 'radar-fullscreen';
         container.innerHTML = `
-            <style>
-                .gm-style-pbc, div.gm-style-pbc, div[class*="gm-style-pbc"] {
-                    display: none !important;
-                    opacity: 0 !important;
-                    pointer-events: none !important;
-                    visibility: hidden !important;
-                }
-                .gm-err-container, .gm-err-content, .gm-err-icon, .gm-err-title, .gm-err-message, .gm-err-autocomplete, div[class*="gm-err"] {
-                    display: none !important;
-                    opacity: 0 !important;
-                    visibility: hidden !important;
-                    pointer-events: none !important;
-                }
-                #radarMap div:has(> .gm-err-container),
-                #radarMap div:has(> .gm-err-content),
-                #radarMap div:has(> button.dismissButton) {
-                    display: none !important;
-                }
-                #radarMap button.dismissButton {
-                    display: none !important;
-                }
-            </style>
             <div class="radar-header">
                 <div class="radar-header-left">
                     <span class="radar-header-icon">🗺️</span>
@@ -250,9 +81,14 @@ const RadarModule = (() => {
                     ✕ Salir
                 </button>
             </div>
-            <div id="radarMap" class="radar-map"></div>
+            <div id="radarMap" class="radar-map" style="position:relative;">
+                <button id="radarMapStyleBtn" type="button" onclick="RadarModule.toggleMapStyle()" title="Cambiar Vista del Mapa" 
+                    class="fleet-map-layer-btn" style="position:absolute; top: 12px; right: 12px; z-index: 1000;">
+                    🌙 Oscuro
+                </button>
+            </div>
             <div class="radar-warning-container" id="radarWarningContainer" style="position:absolute; top: 92px; left: 50%; transform: translateX(-50%); z-index: 9999; display: flex; flex-direction: column; gap: 8px; width: 90%; max-width: 400px; pointer-events: none;"></div>
-            <!-- Controles flotantes elevados del mapa (Zoom + / - y Estilo Satelital) -->
+            <!-- Controles flotantes elevados del mapa (Zoom + / -) -->
             <div class="radar-floating-controls" style="position:absolute; bottom: 80px; right: 14px; z-index: 1000; display: flex; flex-direction: column; gap: 8px;">
                 <button id="radarZoomInBtn" onclick="RadarModule.zoomIn()" title="Acercar mapa (+)" 
                     style="background: #1e293b; color: #f8fafc; border: 1px solid rgba(255,255,255,0.25); border-radius: 8px; width: 40px; height: 40px; font-size: 22px; font-weight: bold; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 4px 10px rgba(0,0,0,0.5); user-select: none;">
@@ -261,10 +97,6 @@ const RadarModule = (() => {
                 <button id="radarZoomOutBtn" onclick="RadarModule.zoomOut()" title="Alejar mapa (-)" 
                     style="background: #1e293b; color: #f8fafc; border: 1px solid rgba(255,255,255,0.25); border-radius: 8px; width: 40px; height: 40px; font-size: 22px; font-weight: bold; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 4px 10px rgba(0,0,0,0.5); user-select: none;">
                     −
-                </button>
-                <button id="radarMapStyleBtn" onclick="RadarModule.toggleMapStyle()" title="Cambiar Vista del Mapa" 
-                    style="background: white; color: #333; border: 2px solid rgba(0,0,0,0.2); border-radius: 8px; width: 40px; height: 40px; font-size: 20px; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 4px 10px rgba(0,0,0,0.4); font-weight: bold; user-select: none;">
-                    🗺️
                 </button>
             </div>
             <div class="radar-legend" id="radarLegend">
@@ -303,77 +135,12 @@ const RadarModule = (() => {
 
     // ============ CLOSE MAP ============
 
-    let _suppressInterval = null;
-    let _suppressObserver = null;
-    function _suppressGoogleOverlays() {
-        const clean = () => {
-            // 1. Quitar capa de desarrollo y marca de agua 'For development purposes only'
-            const pbcElements = document.querySelectorAll('.gm-style-pbc, [class*="gm-style-pbc"]');
-            pbcElements.forEach(el => {
-                el.style.setProperty('display', 'none', 'important');
-                el.style.setProperty('opacity', '0', 'important');
-                el.style.setProperty('pointer-events', 'none', 'important');
-                el.style.setProperty('visibility', 'hidden', 'important');
-            });
-
-            // 2. Ocultar carteles de error nativos de Google Maps
-            const errElements = document.querySelectorAll('.gm-err-container, .gm-err-content, [class*="gm-err"]');
-            errElements.forEach(el => {
-                el.style.setProperty('display', 'none', 'important');
-                el.style.setProperty('visibility', 'hidden', 'important');
-                el.style.setProperty('pointer-events', 'none', 'important');
-                const modalWrapper = el.closest('div[style*="position: absolute"]');
-                if (modalWrapper && modalWrapper !== document.getElementById('radarMap') && modalWrapper !== document.body) {
-                    modalWrapper.style.setProperty('display', 'none', 'important');
-                }
-            });
-
-            // 3. Buscar y silenciar modales con texto 'Esta página no puede cargar Google Maps' o 'propietario'
-            const candidates = document.querySelectorAll('#radarMap div, #radarMap dialog, body > div[style*="z-index"]');
-            candidates.forEach(node => {
-                const txt = node.textContent || node.innerText || '';
-                if (txt.includes('Esta página no puede cargar Google Maps') ||
-                    txt.includes("This page can't load Google Maps") ||
-                    txt.includes('¿Eres el propietario de este sitio web?')) {
-                    const btn = node.querySelector('button');
-                    if (btn) {
-                        try { btn.click(); } catch (e) {}
-                    }
-                    node.style.setProperty('display', 'none', 'important');
-                    node.style.setProperty('visibility', 'hidden', 'important');
-                    node.style.setProperty('pointer-events', 'none', 'important');
-                }
-            });
-        };
-
-        clean();
-        if (_suppressInterval) clearInterval(_suppressInterval);
-        _suppressInterval = setInterval(clean, 300);
-
-        const mapEl = document.getElementById('radarMap');
-        if (mapEl && window.MutationObserver) {
-            if (_suppressObserver) _suppressObserver.disconnect();
-            _suppressObserver = new MutationObserver(() => clean());
-            _suppressObserver.observe(mapEl, { childList: true, subtree: true });
-            _suppressObserver.observe(document.body, { childList: true });
-        }
-    }
-
     function close() {
         _isOpen = false;
 
-        // Limpiar supresor de Google
         if (_watchId && typeof navigator !== 'undefined' && navigator.geolocation) {
             try { navigator.geolocation.clearWatch(_watchId); } catch (_) {}
             _watchId = null;
-        }
-        if (_suppressInterval) {
-            clearInterval(_suppressInterval);
-            _suppressInterval = null;
-        }
-        if (_suppressObserver) {
-            _suppressObserver.disconnect();
-            _suppressObserver = null;
         }
 
         // Stop Firebase listener & resume handler
@@ -383,10 +150,6 @@ const RadarModule = (() => {
             try { document.removeEventListener('visibilitychange', _visibilityHandler); } catch (_) {}
             try { window.removeEventListener('pageshow', _visibilityHandler); } catch (_) {}
             _visibilityHandler = null;
-        }
-        if (typeof window !== 'undefined' && window._activeInfoWindow) {
-            try { window._activeInfoWindow.close(); } catch (_) {}
-            window._activeInfoWindow = null;
         }
 
         // Destroy all markers cleanly before clearing references
@@ -398,6 +161,9 @@ const RadarModule = (() => {
         _queuedPositionsSnapshot = undefined;
         _clearCameraMarkers();
         if (_map) {
+            if (typeof _map.remove === 'function') {
+                try { _map.remove(); } catch (_) {}
+            }
             _map = null;
         }
 
@@ -412,28 +178,12 @@ const RadarModule = (() => {
         }
     }
 
-    // ============ GOOGLE MAP INIT ============
-
-    function _ensureGoogleMapsScript() {
-        if (typeof document === 'undefined') return;
-        let script = document.querySelector('script[src*="maps.googleapis.com"]');
-        const apiKey = (typeof window !== 'undefined' && window.GOOGLE_MAPS_API_KEY) || 'AIzaSyCYbKjTGjzumG0hLc8jy0NNapVlBl8wd7g';
-        if (!script) {
-            script = document.createElement('script');
-            script.src = `https://maps.googleapis.com/maps/api/js?key=${apiKey}&libraries=places`;
-            script.async = true;
-            document.head.appendChild(script);
-            console.log('[RADAR] Etiqueta de Google Maps inyectada con clave GCP oficial.');
-        } else if (script.src.includes('key=&') || script.src.includes('key=null') || script.src.includes('key=undefined')) {
-            script.src = `https://maps.googleapis.com/maps/api/js?key=${apiKey}&libraries=places`;
-        }
-    }
+    // ============ LEAFLET MAP INIT ============
 
     function _initMap() {
-        if (typeof google === 'undefined' || !google.maps) {
-            console.warn('[RADAR] Google Maps API no está cargado todavía. Reintentando en 300ms...');
-            _ensureGoogleMapsScript();
-            setTimeout(_initMap, 300);
+        if (typeof L === 'undefined' || typeof FleetMapEngine === 'undefined') {
+            console.warn('[RADAR] Leaflet no está cargado todavía. Reintentando en 200ms...');
+            setTimeout(_initMap, 200);
             return;
         }
 
@@ -441,38 +191,25 @@ const RadarModule = (() => {
         const defaultLat = -33.0232;
         const defaultLng = -60.6389;
 
-        const activeStyle = _mapStyle === 'light' ? GOOGLE_MAP_LIGHT_STYLE : GOOGLE_MAP_DARK_STYLE;
-
-        _map = new google.maps.Map(document.getElementById('radarMap'), {
-            center: { lat: defaultLat, lng: defaultLng },
+        _mapStyle = FleetMapEngine.getDefaultLayer();
+        _map = FleetMapEngine.createMap('radarMap', {
+            lat: defaultLat,
+            lng: defaultLng,
             zoom: 13,
-            styles: activeStyle,
-            zoomControl: false, // Reemplazado por botones flotantes elevados (+ / -) para que nunca queden tapados por carteles o el pie
-            mapTypeControl: false,
-            streetViewControl: false,
-            fullscreenControl: false
+            zoomControl: false,
+            layerId: _mapStyle
         });
+        FleetMapEngine.updateSwitcherButton('radarMapStyleBtn', _mapStyle);
 
         // Evitar deriva visual de marcadores al cambiar el nivel de zoom y recalcular colisión de etiquetas
-        _map.addListener('zoom_changed', () => {
+        _map.on('zoomend', () => {
             _isZooming = true;
             if (_zoomResetTimer) clearTimeout(_zoomResetTimer);
-            const resetMarkerTransition = (m) => {
-                if (!m) return;
-                m.isUpdatingPosition = false;
-                if (m.div) m.div.style.transition = 'none';
-            };
-            Object.values(_markers).forEach(resetMarkerTransition);
-            Object.values(_alertMarkers).forEach(resetMarkerTransition);
-            (_cameraMarkers || []).forEach(resetMarkerTransition);
             _zoomResetTimer = setTimeout(() => {
                 _isZooming = false;
                 _applyMarkerCollisionOffsets();
-            }, 180);
+            }, 120);
         });
-
-        // Supresión continua de marcas de agua 'For development purposes only' y carteles de error
-        _suppressGoogleOverlays();
 
         // Cargar pines de cámaras de fotomultas oficiales de Rosario
         _renderCameraMarkers();
@@ -748,7 +485,7 @@ const RadarModule = (() => {
 
     function _updateMarker(driverId, data, shift, vehicle, precomputedBelt) {
         if (!_map || !data || !data.lat || !data.lng) return null;
-        if (typeof google === 'undefined' || !google.maps) return null;
+        if (typeof FleetMapEngine === 'undefined') return null;
 
         // v119: Filtro de autorretrato - Ocultar mi propio marcador en el mapa SOLO si soy conductor sin turno
         // Un administrador/dueño SIEMPRE debe ver toda su flota en el mapa.
@@ -1033,7 +770,7 @@ const RadarModule = (() => {
         `;
 
         const carColor = vehicle ? (vehicle.color || 'gray') : 'gray';
-        const latlng = new google.maps.LatLng(lat, lng);
+        const latlng = [lat, lng];
         const html = _createCarIcon(heading, displayName, statusClass, carColor, speed, effectiveStatus, driverId);
 
         if (_markers[driverId]) {
@@ -1420,12 +1157,10 @@ const RadarModule = (() => {
         if (positions.length === 0) return;
 
         if (positions.length === 1) {
-            _map.setCenter(positions[0]);
-            _map.setZoom(15);
+            _map.setView([positions[0].lat(), positions[0].lng()], 15);
         } else {
-            const bounds = new google.maps.LatLngBounds();
-            positions.forEach(p => bounds.extend(p));
-            _map.fitBounds(bounds);
+            const bounds = L.latLngBounds(positions.map(p => [p.lat(), p.lng()]));
+            _map.fitBounds(bounds, { padding: [40, 40], maxZoom: 16 });
         }
 
         // After first auto-fit, don't auto-fit again (let user pan freely)
@@ -1519,7 +1254,7 @@ const RadarModule = (() => {
 
     function _updateAlertMarker(id, data) {
         if (!_map || !data) return;
-        if (typeof google === 'undefined' || !google.maps) return;
+        if (typeof FleetMapEngine === 'undefined') return;
 
         const lat = parseFloat(data.lat);
         const lng = parseFloat(data.lng);
@@ -1637,7 +1372,7 @@ const RadarModule = (() => {
             </div>
         `;
 
-        const latlng = new google.maps.LatLng(lat, lng);
+        const latlng = [lat, lng];
 
         if (_alertMarkers[id]) {
             // Alerta existente: actualizar posición, contenido HTML y popup
@@ -2003,23 +1738,10 @@ const RadarModule = (() => {
     // ============ TOGGLE MAP STYLE ============
 
     function toggleMapStyle() {
-        if (!_map) return;
-        
-        _mapStyle = _mapStyle === 'dark' ? 'light' : 'dark';
-        localStorage.setItem('radarMapStyle', _mapStyle);
-        
-        const activeStyle = _mapStyle === 'light' ? GOOGLE_MAP_LIGHT_STYLE : GOOGLE_MAP_DARK_STYLE;
-        
-        // Cambiar estilos suavemente sin recrear el mapa
-        _map.setOptions({ styles: activeStyle });
-        
-        // Cambiar look del botón flotante
-        const btn = document.getElementById('radarMapStyleBtn');
-        if (btn) {
-            btn.style.background = _mapStyle === 'light' ? '#333' : '#fff';
-            btn.style.borderColor = _mapStyle === 'light' ? '#111' : 'rgba(0,0,0,0.2)';
-            btn.style.boxShadow = _mapStyle === 'light' ? '0 3px 8px rgba(0,0,0,0.6)' : '0 3px 8px rgba(0,0,0,0.4)';
-        }
+        if (!_map || typeof FleetMapEngine === 'undefined') return;
+        _mapStyle = FleetMapEngine.getNextLayer(_mapStyle);
+        FleetMapEngine.applyLayer(_map, _mapStyle);
+        FleetMapEngine.updateSwitcherButton('radarMapStyleBtn', _mapStyle);
     }
 
     // ============ CÁMARAS Y FOTOMULTAS OFICIALES ============
@@ -2264,7 +1986,7 @@ const RadarModule = (() => {
             `;
 
             const marker = new MarkerClass(
-                new google.maps.LatLng(radar.lat, radar.lng),
+                [radar.lat, radar.lng],
                 pinHtml,
                 popupHtml,
                 20,
