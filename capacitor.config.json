@@ -3,6 +3,9 @@
   "appName": "FleetAdmin",
   "webDir": "www",
   "bundledWebRuntime": false,
+  "android": {
+    "backgroundColor": "#0f172a"
+  },
   "plugins": {
     "LocalNotifications": {
       "smallIcon": "ic_stat_icon",

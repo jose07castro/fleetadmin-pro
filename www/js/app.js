@@ -256,7 +256,7 @@ if (window.location.hostname === 'localhost' ||
    ============================================ */
 
 const App = (() => {
-    const LOCAL_APP_VERSION = '1.2.260';
+    const LOCAL_APP_VERSION = '1.2.261';
     window.APP_VERSION = LOCAL_APP_VERSION;
 
     let _lastResumeTime = 0; // Top-level App IIFE
@@ -380,6 +380,13 @@ const App = (() => {
         _markHotUpdateAttempt(targetVersion);
         _showHotUpdateNotice(targetVersion, false);
 
+        await new Promise(resolve => setTimeout(resolve, 600));
+
+        if (typeof window !== 'undefined' && window.FleetUpdateReloader && typeof window.FleetUpdateReloader.reload === 'function') {
+            await window.FleetUpdateReloader.reload({ timeoutMs: 2000 });
+            return true;
+        }
+
         try {
             if (typeof window !== 'undefined' && 'caches' in window && window.caches) {
                 const keys = await window.caches.keys();
@@ -400,11 +407,11 @@ const App = (() => {
             }
         } catch (_) {}
 
-        await new Promise(resolve => setTimeout(resolve, 900));
-
         try {
-            if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
-                window.location.reload(true);
+            if (typeof window !== 'undefined' && window.location && typeof window.location.replace === 'function') {
+                window.location.replace(window.location.origin + window.location.pathname + '?v=' + Date.now());
+            } else if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
+                window.location.reload();
             }
         } catch (_) {
             if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
@@ -591,12 +598,7 @@ const App = (() => {
             } catch (_) {}
         }
 
-        let appVersion = 'v' + LOCAL_APP_VERSION;
-        try {
-            if (typeof window.NativeServiceBridge !== 'undefined' && window.NativeServiceBridge.getAppVersionName) {
-                appVersion = 'v' + window.NativeServiceBridge.getAppVersionName();
-            }
-        } catch (_) {}
+        const appVersion = 'v' + _getLocalAppVersion();
 
         const hbPayload = {
             last_heartbeat: now,
@@ -2658,10 +2660,7 @@ const App = (() => {
         const isEligible = user && (typeof Auth.isUserDriverEligible === 'function' ? Auth.isUserDriverEligible(user) : user.role === 'driver');
         if (!isEligible) return; // Reportar para conductores y admins con esChofer
 
-        let version = 'v' + LOCAL_APP_VERSION; // default
-        if (typeof window.NativeServiceBridge !== 'undefined') {
-            version = 'v' + window.NativeServiceBridge.getAppVersionName();
-        }
+        const version = 'v' + _getLocalAppVersion();
 
         const versionKey = `${user.id}:${version}`;
         if (localStorage.getItem('last_reported_app_version') === versionKey) {

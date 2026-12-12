@@ -3,7 +3,7 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=0">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=0, viewport-fit=cover">
     <script>
         // ☠️ v120: LIMPIEZA INCONDICIONAL de IndexedDB 'fleet-admin-db'
         // Purga envíos fallidos y datos corruptos en cada carga.
@@ -57,9 +57,9 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap"
         rel="stylesheet">
     <!-- Google Maps API -->
-    <link rel="stylesheet" href="css/index.css?v=260">
-    <link rel="stylesheet" href="css/components.css?v=260">
-    <link rel="stylesheet" href="css/modules.css?v=260">
+    <link rel="stylesheet" href="css/index.css?v=261">
+    <link rel="stylesheet" href="css/components.css?v=261">
+    <link rel="stylesheet" href="css/modules.css?v=261">
 </head>
 
 <body>
@@ -90,16 +90,16 @@
     <script src="https://cdn.jsdelivr.net/npm/bcryptjs@2.4.3/dist/bcrypt.min.js"></script>
 
     <!-- Scripts del sistema -->
-    <script src="js/i18n.js?v=260"></script>
-    <script src="js/firebase-config.js?v=260"></script>
-    <script src="js/storage.js?v=260"></script>
-    <script src="js/db.js?v=260"></script>
-    <script src="js/units.js?v=260"></script>
-    <script src="js/auth.js?v=260"></script>
-    <script src="js/alerts.js?v=260"></script>
-    <script src="js/components.js?v=260"></script>
-    <script src="js/modules/onboarding.js?v=260"></script>
-    <script src="js/router.js?v=260"></script>
+    <script src="js/i18n.js?v=261"></script>
+    <script src="js/firebase-config.js?v=261"></script>
+    <script src="js/storage.js?v=261"></script>
+    <script src="js/db.js?v=261"></script>
+    <script src="js/units.js?v=261"></script>
+    <script src="js/auth.js?v=261"></script>
+    <script src="js/alerts.js?v=261"></script>
+    <script src="js/components.js?v=261"></script>
+    <script src="js/modules/onboarding.js?v=261"></script>
+    <script src="js/router.js?v=261"></script>
     <!-- Prevenir alertas de autenticación y asegurar Google Maps API Key oficial -->
     <script>
         window.GOOGLE_MAPS_API_KEY = window.GOOGLE_MAPS_API_KEY || 'AIzaSyCYbKjTGjzumG0hLc8jy0NNapVlBl8wd7g';
@@ -108,21 +108,112 @@
         };
     </script>
     <script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyCYbKjTGjzumG0hLc8jy0NNapVlBl8wd7g&libraries=places"></script>
-    <script src="js/modules/radar-v126.js?v=260"></script>
-    <script src="js/modules/traffic-alerts.js?v=260"></script>
-    <script src="js/modules/copilot.js?v=260"></script>
-    <script src="js/modules/sos.js?v=260"></script>
-    <script src="js/modules/voice-alert.js?v=260"></script>
-    <script src="js/modules/kitt-voice.js?v=260"></script>
-    <script src="js/gps-permissions.js?v=260"></script>
-    <script src="js/fcm.js?v=260"></script>
-    <script src="js/notifications.js?v=260"></script>
-    <script src="js/pwa-install.js?v=260"></script>
-    <script src="js/ui-settings.js?v=260"></script>
-    <script src="js/android-services.js?v=260"></script>
-    <script src="js/app.js?v=260"></script>
+    <script src="js/modules/radar-v126.js?v=261"></script>
+    <script src="js/modules/traffic-alerts.js?v=261"></script>
+    <script src="js/modules/copilot.js?v=261"></script>
+    <script src="js/modules/sos.js?v=261"></script>
+    <script src="js/modules/voice-alert.js?v=261"></script>
+    <script src="js/modules/kitt-voice.js?v=261"></script>
+    <script src="js/gps-permissions.js?v=261"></script>
+    <script src="js/fcm.js?v=261"></script>
+    <script src="js/notifications.js?v=261"></script>
+    <script src="js/pwa-install.js?v=261"></script>
+    <script src="js/ui-settings.js?v=261"></script>
+    <script src="js/android-services.js?v=261"></script>
+    <script src="js/app.js?v=261"></script>
 
     <script>
+        // =============================================
+        // Helper Compartido: Limpieza de SW + Cachés + Recarga Forzada (Web/PWA & Android Capacitor)
+        // Conserva localStorage y sessionStorage intactos (sesión y turno activo).
+        // =============================================
+        window.FleetUpdateReloader = (function() {
+            var _reloading = false;
+
+            function buildCacheBustUrl() {
+                try {
+                    var loc = window.location;
+                    if (loc.origin && loc.origin !== 'null') {
+                        return loc.origin + (loc.pathname || '/') + '?v=' + Date.now();
+                    }
+                    var u = new URL(loc.href);
+                    u.search = '?v=' + Date.now();
+                    return u.toString();
+                } catch (_) {
+                    return '?v=' + Date.now();
+                }
+            }
+
+            async function clearSwAndCaches() {
+                try {
+                    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker) {
+                        var regs = await navigator.serviceWorker.getRegistrations().catch(function() { return []; });
+                        if ((!regs || !regs.length) && typeof navigator.serviceWorker.getRegistration === 'function') {
+                            var singleReg = await navigator.serviceWorker.getRegistration().catch(function() { return null; });
+                            if (singleReg) regs = [singleReg];
+                        }
+                        await Promise.all((regs || []).map(async function(reg) {
+                            try { if (reg && reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' }); } catch (_) {}
+                            try { if (reg && reg.active) reg.active.postMessage({ type: 'CLEAR_ALL_CACHES' }); } catch (_) {}
+                            try { if (reg && typeof reg.unregister === 'function') await reg.unregister(); } catch (_) {}
+                        }));
+                    }
+                } catch (_) {}
+
+                try {
+                    if (typeof window !== 'undefined' && 'caches' in window && window.caches && typeof window.caches.keys === 'function') {
+                        var keys = await window.caches.keys().catch(function() { return []; });
+                        await Promise.all((keys || []).map(function(k) {
+                            try { return window.caches.delete(k); } catch (_) { return Promise.resolve(false); }
+                        }));
+                    }
+                } catch (_) {}
+            }
+
+            function navigateClean() {
+                var targetUrl = buildCacheBustUrl();
+                try {
+                    window.location.replace(targetUrl);
+                    return targetUrl;
+                } catch (_) {}
+                try {
+                    window.location.href = targetUrl;
+                    return targetUrl;
+                } catch (_) {}
+                try {
+                    window.location.reload();
+                } catch (_) {}
+                return targetUrl;
+            }
+
+            async function reload(opts) {
+                if (_reloading) return false;
+                _reloading = true;
+                var timeoutMs = (opts && Number(opts.timeoutMs) > 0) ? Number(opts.timeoutMs) : 2000;
+                var navigated = false;
+                var triggerNav = function() {
+                    if (navigated) return;
+                    navigated = true;
+                    navigateClean();
+                };
+
+                var fallbackTimer = setTimeout(triggerNav, timeoutMs);
+                try {
+                    await clearSwAndCaches();
+                } catch (_) {} finally {
+                    clearTimeout(fallbackTimer);
+                    triggerNav();
+                }
+                return true;
+            }
+
+            return {
+                reload: reload,
+                clearSwAndCaches: clearSwAndCaches,
+                buildCacheBustUrl: buildCacheBustUrl
+            };
+        })();
+
         // =============================================
         // Service Worker Registration + Update Modal
         // =============================================
@@ -172,14 +263,17 @@
                     return;
                 }
                 _refreshing = true;
-                window.location.reload();
+                if (window.FleetUpdateReloader && typeof window.FleetUpdateReloader.reload === 'function') {
+                    window.FleetUpdateReloader.reload({ timeoutMs: 2000 });
+                } else {
+                    window.location.reload();
+                }
             });
         }
 
         function _showUpdateModal() {
             if (document.getElementById('sw-update-overlay')) return;
 
-            // Estilos del modal
             if (!document.getElementById('sw-update-styles')) {
                 const style = document.createElement('style');
                 style.id = 'sw-update-styles';
@@ -187,14 +281,13 @@
                     @keyframes fadeInOverlay { from { opacity: 0; } to { opacity: 1; } }
                     @keyframes scaleInModal { from { opacity: 0; transform: scale(0.85) translateY(20px); } to { opacity: 1; transform: scale(1) translateY(0); } }
                     @keyframes pulseBtn { 0%, 100% { box-shadow: 0 0 0 0 rgba(99,102,241,0.5); } 50% { box-shadow: 0 0 0 12px rgba(99,102,241,0); } }
-                    #sw-update-overlay { position:fixed; inset:0; z-index:999999; background:rgba(0,0,0,0.7); backdrop-filter:blur(6px); display:flex; align-items:center; justify-content:center; animation:fadeInOverlay .3s ease; }
-                    #sw-update-card { background-image: linear-gradient(rgba(15, 23, 42, 0.45), rgba(15, 23, 42, 0.45)), url('../assets/wallpaper-v137.png'); border:1px solid rgba(129,140,248,0.3); border-radius:20px; padding:32px 28px; max-width:380px; width:90%; text-align:center; animation:scaleInModal .4s ease; box-shadow:0 25px 60px rgba(0,0,0,0.5); }
+                    #sw-update-overlay { position:fixed; inset:0; z-index:2147483647 !important; pointer-events:auto !important; background:rgba(0,0,0,0.78); backdrop-filter:blur(6px); display:flex; align-items:center; justify-content:center; animation:fadeInOverlay .3s ease; touch-action:manipulation; }
+                    #sw-update-card { position:relative; z-index:2147483647; pointer-events:auto !important; background-image: linear-gradient(rgba(15, 23, 42, 0.72), rgba(15, 23, 42, 0.72)), url('../assets/wallpaper-v137.png'); border:1px solid rgba(129,140,248,0.4); border-radius:20px; padding:32px 28px; max-width:380px; width:90%; text-align:center; animation:scaleInModal .4s ease; box-shadow:0 25px 60px rgba(0,0,0,0.55); }
                     #sw-update-card .update-icon { font-size:52px; margin-bottom:12px; }
                     #sw-update-card h2 { color:#e0e7ff; font-family:'Inter',sans-serif; font-size:20px; font-weight:700; margin:0 0 8px; }
                     #sw-update-card p { color:#a5b4fc; font-family:'Inter',sans-serif; font-size:14px; margin:0 0 24px; line-height:1.5; }
-                    #sw-update-card .countdown { color:#818cf8; font-size:12px; margin-top:12px; font-family:'Inter',sans-serif; }
-                    .sw-btn-update { background:linear-gradient(135deg,#6366f1,#818cf8); color:white; border:none; padding:14px 36px; border-radius:12px; font-size:16px; font-weight:700; cursor:pointer; font-family:'Inter',sans-serif; animation:pulseBtn 2s infinite; width:100%; }
-                    .sw-btn-update:hover { transform:translateY(-2px); box-shadow:0 8px 25px rgba(99,102,241,0.4); }
+                    .sw-btn-update { background:linear-gradient(135deg,#6366f1,#818cf8); color:white; border:none; padding:14px 36px; border-radius:12px; font-size:16px; font-weight:700; cursor:pointer; font-family:'Inter',sans-serif; animation:pulseBtn 2s infinite; width:100%; pointer-events:auto !important; touch-action:manipulation; -webkit-tap-highlight-color:transparent; }
+                    .sw-btn-update:disabled { opacity:0.75; cursor:wait; animation:none; }
                 `;
                 document.head.appendChild(style);
             }
@@ -206,26 +299,24 @@
                     <div class="update-icon">🚀</div>
                     <h2>¡Nueva Versión Disponible!</h2>
                     <p>Hay una actualización con mejoras y correcciones.<br>Presioná el botón para aplicar los cambios.</p>
-                    <button class="sw-btn-update" onclick="_applyUpdate()">Actualizar Ahora</button>
+                    <button type="button" id="sw-btn-update-action" class="sw-btn-update" onclick="_applyUpdate(this)">Actualizar Ahora</button>
                 </div>
             `;
             document.body.appendChild(overlay);
         }
 
-        function _applyUpdate() {
-            // Limpiar cachés y forzar recarga
-            if ('caches' in window) {
-                caches.keys().then(names => Promise.all(names.map(n => caches.delete(n))));
+        function _applyUpdate(btnEl) {
+            const btn = btnEl || document.getElementById('sw-btn-update-action');
+            if (btn) {
+                if (btn.disabled) return;
+                btn.disabled = true;
+                btn.textContent = 'Actualizando...';
             }
-            navigator.serviceWorker.getRegistration().then(r => {
-                if (r && r.waiting) {
-                    r.waiting.postMessage({ type: 'SKIP_WAITING' });
-                } else {
-                    window.location.reload(true);
-                }
-            }).catch(() => {
-                window.location.reload(true);
-            });
+            if (window.FleetUpdateReloader && typeof window.FleetUpdateReloader.reload === 'function') {
+                window.FleetUpdateReloader.reload({ timeoutMs: 2000 });
+            } else {
+                window.location.replace(window.location.origin + window.location.pathname + '?v=' + Date.now());
+            }
         }
     </script>
 </body>

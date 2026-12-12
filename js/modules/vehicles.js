@@ -52,13 +52,261 @@ const VehiclesModule = (() => {
     ];
 
 
+    let _openVehicleId = null;
+    let _escKeyHandler = null;
+    let _capBackListener = null;
+
+    function _esc(str) {
+        if (typeof Components !== 'undefined' && typeof Components.escapeHTML === 'function') {
+            return Components.escapeHTML(str);
+        }
+        if (str === null || str === undefined) return '';
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+    }
+
+    function _formatCurrency(val) {
+        const num = Number(val) || 0;
+        return Math.round(num).toLocaleString('es-AR');
+    }
+
+    function _formatShortDate(dateStr) {
+        if (!dateStr) return 'Sin cargar';
+        try {
+            const parsed = /^\d{4}-\d{2}-\d{2}$/.test(String(dateStr).trim())
+                ? new Date(String(dateStr).trim() + 'T00:00:00')
+                : new Date(dateStr);
+            if (isNaN(parsed.getTime())) return String(dateStr);
+            return parsed.toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+        } catch (_) {
+            return String(dateStr);
+        }
+    }
+
+    function _formatShiftStart(isoStr) {
+        if (!isoStr) return '';
+        try {
+            const d = new Date(isoStr);
+            if (isNaN(d.getTime())) return '';
+            const timeStr = d.toLocaleString('es-AR', {
+                timeZone: 'America/Argentina/Buenos_Aires',
+                day: '2-digit',
+                month: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: false
+            });
+            const diffMin = Math.max(0, Math.floor((Date.now() - d.getTime()) / 60000));
+            const hrs = Math.floor(diffMin / 60);
+            const mins = diffMin % 60;
+            const elapsed = hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
+            return `Desde ${timeStr} (${elapsed})`;
+        } catch (_) {
+            return '';
+        }
+    }
+
+    function _getMotorMeta(motorType) {
+        if (motorType === 'electric') {
+            return { icon: '⚡', label: 'Eléctrico', bg: 'rgba(16, 185, 129, 0.2)', border: 'rgba(16, 185, 129, 0.45)', color: '#34d399' };
+        }
+        if (motorType === 'hybrid') {
+            return { icon: '🔋', label: 'Híbrido', bg: 'rgba(6, 182, 212, 0.2)', border: 'rgba(6, 182, 212, 0.45)', color: '#22d3ee' };
+        }
+        if (motorType === 'nafta') {
+            return { icon: '🛢️', label: 'Nafta', bg: 'rgba(100, 116, 139, 0.25)', border: 'rgba(148, 163, 184, 0.4)', color: '#cbd5e1' };
+        }
+        if (motorType === 'diesel') {
+            return { icon: '🚜', label: 'Diésel', bg: 'rgba(217, 119, 6, 0.2)', border: 'rgba(245, 158, 11, 0.45)', color: '#fbbf24' };
+        }
+        return { icon: '⛽', label: 'GNC', bg: 'rgba(59, 130, 246, 0.2)', border: 'rgba(59, 130, 246, 0.45)', color: '#60a5fa' };
+    }
+
+    function _resolveVehicleStatus(vehicle, activeShift) {
+        const rawStatus = String(vehicle?.status || 'active').toLowerCase();
+        if (rawStatus === 'maintenance' || rawStatus === 'workshop' || rawStatus === 'taller') {
+            return { key: 'maintenance', label: 'En taller', icon: '🔧', badgeClass: 'veh-status-workshop' };
+        }
+        if (rawStatus === 'inactive') {
+            return { key: 'inactive', label: 'En taller', subLabel: I18n.t('veh_inactive') || 'Inactivo', icon: '🔧', badgeClass: 'veh-status-workshop' };
+        }
+        if (activeShift) {
+            return { key: 'active', label: 'Activo', icon: '🟢', badgeClass: 'veh-status-active' };
+        }
+        return { key: 'available', label: 'Disponible', icon: '🔵', badgeClass: 'veh-status-available' };
+    }
+
+    function _computeCreditInfo(v) {
+        const isCredit = v.metodoPago === 'Crédito' && Number(v.cuotasTotales) > 0;
+        if (!isCredit) {
+            return { isCredit: false, totales: 0, pagas: 0, restantes: 0, daysLeft: null, dueSoon: false, almostDone: false };
+        }
+        const totales = Number(v.cuotasTotales) || 0;
+        const pagas = Number(v.cuotasPagas) || 0;
+        const restantes = Math.max(0, totales - pagas);
+        const almostDone = restantes === 3;
+        let daysLeft = null;
+        let dueSoon = false;
+
+        if (v.diaVencimiento) {
+            const today = new Date();
+            const currentDay = today.getDate();
+            const daysInMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
+            let targetDay = Number(v.diaVencimiento);
+            if (targetDay > daysInMonth) targetDay = daysInMonth;
+
+            if (currentDay > targetDay) {
+                const nextMonth = new Date(today.getFullYear(), today.getMonth() + 1, targetDay);
+                daysLeft = Math.ceil((nextMonth - today) / (1000 * 60 * 60 * 24));
+            } else {
+                daysLeft = targetDay - currentDay;
+            }
+            if (daysLeft <= 5 && daysLeft >= 0) {
+                dueSoon = true;
+            }
+        }
+
+        return { isCredit: true, totales, pagas, restantes, daysLeft, dueSoon, almostDone };
+    }
+
+    function _collectVehicleAlerts(v, belt, oil, vtv, creditInfo) {
+        const list = [];
+
+        if (vtv.level === 'danger') {
+            list.push({ level: 'danger', icon: '🔴', title: 'RTO / VTV vencida', detail: _formatShortDate(v.vtvExpiryDate) });
+        } else if (vtv.level === 'warning') {
+            list.push({ level: 'warning', icon: '🟡', title: `RTO / VTV vence en ${vtv.daysLeft}d`, detail: _formatShortDate(v.vtvExpiryDate) });
+        }
+
+        if (v.motorType !== 'electric') {
+            if (oil.level === 'danger') {
+                list.push({ level: 'danger', icon: '🔴', title: 'Service de Aceite vencido', detail: oil.remainingKm !== null ? Units.formatDistance(Math.abs(oil.remainingKm)) + ' excedido' : '' });
+            } else if (oil.level === 'warning') {
+                list.push({ level: 'warning', icon: '🟡', title: 'Aceite próximo', detail: oil.remainingKm !== null ? `Restan ${Units.formatDistance(oil.remainingKm)}` : '' });
+            }
+        }
+
+        if (belt.level === 'danger') {
+            list.push({ level: 'danger', icon: '🔴', title: 'Correa de Distribución vencida', detail: Units.formatDistance(Math.abs(belt.remainingKm)) + ' excedido' });
+        } else if (belt.level === 'warning') {
+            list.push({ level: 'warning', icon: '🟡', title: 'Correa próxima a cambio', detail: `Restan ${Units.formatDistance(belt.remainingKm)}` });
+        }
+
+        if (creditInfo && creditInfo.dueSoon) {
+            const alertText = creditInfo.daysLeft === 1
+                ? (I18n.t('veh_due_in_1_day') || 'Cuota vence mañana')
+                : (I18n.t('veh_due_in_days', { days: creditInfo.daysLeft }) || `Cuota vence en ${creditInfo.daysLeft} días`);
+            list.push({ level: 'danger', icon: '💳', title: alertText, detail: v.valorCuota ? `$${_formatCurrency(v.valorCuota)}` : '' });
+        }
+
+        const hasDanger = list.some(a => a.level === 'danger');
+        const hasWarning = list.some(a => a.level === 'warning');
+        return { list, hasDanger, hasWarning, count: list.length };
+    }
+
+    async function _buildCompactListHtml() {
+        const [vehicles, activeShiftsRaw, users] = await Promise.all([
+            DB.getAll('vehicles'),
+            typeof DB.getActiveShifts === 'function' ? DB.getActiveShifts() : DB.getAll('shifts').then(all => all.filter(s => s.status === 'active')),
+            DB.getAll('users').catch(() => [])
+        ]);
+
+        if (!vehicles || vehicles.length === 0) {
+            return Components.renderEmptyState(
+                '🚗',
+                I18n.t('veh_no_vehicles'),
+                I18n.t('veh_add_first'),
+                Auth.isOwner() ? `<button class="btn btn-primary" onclick="VehiclesModule.showForm()">➕ ${I18n.t('veh_add')}</button>` : ''
+            );
+        }
+
+        const userNameMap = {};
+        (users || []).forEach(u => {
+            if (u && u.id) userNameMap[String(u.id)] = u.name || u.username || '';
+        });
+
+        const activeShiftByVehicle = {};
+        (activeShiftsRaw || [])
+            .filter(s => s && s.status === 'active' && s.vehicleId)
+            .sort((a, b) => new Date(b.startTime || 0) - new Date(a.startTime || 0))
+            .forEach(s => {
+                const vid = String(s.vehicleId);
+                if (!activeShiftByVehicle[vid]) {
+                    activeShiftByVehicle[vid] = s;
+                }
+            });
+
+        const belts = await Promise.all(vehicles.map(v => Alerts.getBeltStatus(v).catch(() => ({ level: 'ok', remainingKm: 0, percentage: 0 }))));
+
+        const itemsHtml = vehicles.map((v, idx) => {
+            const belt = belts[idx];
+            const oil = Alerts.getOilChangeStatus(v);
+            const vtv = Alerts.getVtvStatus(v);
+            const creditInfo = _computeCreditInfo(v);
+            const alertsSummary = _collectVehicleAlerts(v, belt, oil, vtv, creditInfo);
+
+            const activeShift = activeShiftByVehicle[String(v.id)] || null;
+            const statusInfo = _resolveVehicleStatus(v, activeShift);
+            const driverName = activeShift
+                ? (activeShift.driverName || userNameMap[String(activeShift.driverId)] || 'Chofer en turno')
+                : '';
+
+            const alertClass = alertsSummary.hasDanger
+                ? 'has-alert-danger'
+                : (alertsSummary.hasWarning ? 'has-alert-warning' : '');
+
+            const alertIndicatorHtml = alertsSummary.hasDanger
+                ? `<span class="veh-alert-pill veh-alert-danger" title="${_esc(alertsSummary.list.map(a => a.title).join(' • '))}">⚠️ ${alertsSummary.count} ${alertsSummary.count === 1 ? 'Alerta' : 'Alertas'}</span>`
+                : (alertsSummary.hasWarning
+                    ? `<span class="veh-alert-pill veh-alert-warning" title="${_esc(alertsSummary.list.map(a => a.title).join(' • '))}">🟡 ${alertsSummary.count} ${alertsSummary.count === 1 ? 'Aviso' : 'Avisos'}</span>`
+                    : '');
+
+            const safeId = _esc(v.id);
+            const safeName = _esc(v.name || 'Vehículo');
+            const safePlate = _esc(v.plate || 'Sin patente');
+            const safeDriver = driverName ? _esc(driverName) : '';
+
+            return `
+                <button type="button" class="veh-compact-btn ${alertClass}" data-vehicle-id="${safeId}" onclick="VehiclesModule.openDetail('${safeId}')">
+                    <div class="veh-compact-left">
+                        <div class="veh-compact-icon">${v.vehicleType === 'moto' ? '🏍️' : '🚗'}</div>
+                        <div class="veh-compact-info">
+                            <div class="veh-compact-title">${safeName}</div>
+                            <div class="veh-compact-meta">
+                                <span class="veh-compact-plate">${safePlate}</span>
+                                <span class="veh-compact-sep">•</span>
+                                <span class="veh-compact-driver ${driverName ? 'is-assigned' : ''}">
+                                    ${driverName ? `👤 ${safeDriver}` : 'Sin chofer actual'}
+                                </span>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="veh-compact-right">
+                        <div class="veh-compact-badges">
+                            ${alertIndicatorHtml}
+                            <span class="veh-status-badge ${statusInfo.badgeClass}">${statusInfo.icon} ${statusInfo.label}</span>
+                        </div>
+                        <span class="veh-compact-chevron" aria-hidden="true">›</span>
+                    </div>
+                </button>
+            `;
+        }).join('');
+
+        return `<div class="veh-compact-list">${itemsHtml}</div>`;
+    }
+
     async function render() {
-        const vehicles = await DB.getAll('vehicles');
+        const listHtml = await _buildCompactListHtml();
 
         return `
-            <div class="mechanic-header">
+            <div class="mechanic-header veh-page-header">
                 <div>
                     <h2 style="font-size:var(--font-size-2xl); font-weight:700;">🚗 ${I18n.t('nav_vehicles')}</h2>
+                    <p style="font-size:0.82rem; color:var(--text-secondary); margin-top:2px;">Tocá una unidad para ver su ficha completa</p>
                 </div>
                 ${Auth.isOwner() ? `
                     <button class="btn btn-primary" onclick="VehiclesModule.showForm()">
@@ -67,213 +315,538 @@ const VehiclesModule = (() => {
                 ` : ''}
             </div>
 
-            ${vehicles.length > 0 ? `
-                <div class="vehicle-list-container" style="display:flex; flex-direction:column; gap:var(--space-3);">
-                    ${await renderVehicleCards(vehicles)}
-                </div>
-            ` : Components.renderEmptyState(
-            '🚗',
-            I18n.t('veh_no_vehicles'),
-            I18n.t('veh_add_first'),
-            Auth.isOwner() ? `<button class="btn btn-primary" onclick="VehiclesModule.showForm()">➕ ${I18n.t('veh_add')}</button>` : ''
-        )}
+            <div id="veh-compact-list-wrapper" class="veh-compact-list-wrapper">
+                ${listHtml}
+            </div>
         `;
     }
 
-    // Dependencia: getVtvStatus fue migrada a Alerts.js para resolver Lazy Loading.
+    async function _refreshListInPlace() {
+        const wrapper = document.getElementById('veh-compact-list-wrapper');
+        if (!wrapper) return false;
+        try {
+            wrapper.innerHTML = await _buildCompactListHtml();
+            return true;
+        } catch (err) {
+            console.warn('⚠️ VehiclesModule: error actualizando lista en vivo:', err);
+            return false;
+        }
+    }
 
-    async function renderVehicleCards(vehicles) {
-        let html = '';
-        for (const v of vehicles) {
-            const belt = await Alerts.getBeltStatus(v);
-            const shifts = await DB.getAllByIndex('shifts', 'vehicleId', v.id);
-            const completedShifts = shifts.filter(s => s.status === 'completed');
-            const totalKm = completedShifts.reduce((sum, s) => sum + ((s.endOdometer || 0) - (s.startOdometer || 0)), 0);
+    async function openDetail(vehicleId, options = {}) {
+        if (!vehicleId) return;
+        const vid = String(vehicleId);
+        _openVehicleId = vid;
 
-            // Badge RTO/VTV
-            const vtv = Alerts.getVtvStatus(v);
-            let vtvBadge = '';
-            if (vtv.level === 'danger') {
-                vtvBadge = `<span class="badge badge-danger" style="font-size:0.7rem;">🔴 ${I18n.t('vtv_title')}: ${I18n.t('vtv_expired')}</span>`;
-            } else if (vtv.level === 'warning') {
-                vtvBadge = `<span class="badge badge-warning" style="font-size:0.7rem;">🟡 ${I18n.t('vtv_title')}: ${vtv.daysLeft}d</span>`;
-            } else if (vtv.level === 'ok') {
-                vtvBadge = `<span class="badge badge-success" style="font-size:0.7rem;">🟢 ${I18n.t('vtv_title')}: ${vtv.daysLeft}d</span>`;
-            } else {
-                vtvBadge = `<span class="badge" style="font-size:0.7rem; background:var(--bg-tertiary); color:var(--text-secondary);">⚪ ${I18n.t('vtv_title')}: ${I18n.t('vtv_not_loaded')}</span>`;
-            }
+        const [vehicle, shiftsRaw, repairsRaw, users] = await Promise.all([
+            DB.get('vehicles', vid),
+            DB.getAllByIndex('shifts', 'vehicleId', vid).catch(() => []),
+            DB.getAllByIndex('repairs', 'vehicleId', vid).catch(() => []),
+            DB.getAll('users').catch(() => [])
+        ]);
 
-            // Financial & Alert Badges
-            let financialBadge = '';
-            let alertsBadge = '';
-            let btnGrua = '';
+        if (!vehicle) {
+            closeDetail();
+            Components.showToast('Vehículo no encontrado', 'danger');
+            return;
+        }
 
-            if (v.metodoPago === 'Crédito' && v.cuotasTotales > 0) {
-                financialBadge = `<span class="badge" style="background:#e8f5e9; color:#2e7d32; font-size:0.75rem;">💰 ${v.cuotasPagas || 0} / ${v.cuotasTotales}</span>`;
-                
-                let restantes = (v.cuotasTotales || 0) - (v.cuotasPagas || 0);
-                if (restantes === 3) {
-                    alertsBadge += `<span class="badge badge-success" style="font-size:0.75rem;">${I18n.t('veh_installments_almost_done')}</span>`;
-                }
-                
-                if (v.diaVencimiento) {
-                    const today = new Date();
-                    const currentDay = today.getDate();
-                    const daysInMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
-                    
-                    let targetDay = v.diaVencimiento;
-                    if (targetDay > daysInMonth) targetDay = daysInMonth;
-                    
-                    let daysLeft;
-                    if (currentDay > targetDay) {
-                        const nextMonth = new Date(today.getFullYear(), today.getMonth() + 1, targetDay);
-                        daysLeft = Math.ceil((nextMonth - today) / (1000 * 60 * 60 * 24));
-                    } else {
-                        daysLeft = targetDay - currentDay;
-                    }
-                    
-                    if (daysLeft <= 5 && daysLeft >= 0) {
-                        const alertText = daysLeft === 1 ? I18n.t('veh_due_in_1_day') : I18n.t('veh_due_in_days', { days: daysLeft });
-                        alertsBadge += `<span class="badge badge-danger" style="font-size:0.75rem;">${alertText}</span>`;
-                    }
-                }
-            }
+        const belt = await Alerts.getBeltStatus(vehicle).catch(() => ({ level: 'ok', currentKm: vehicle.currentOdometer || 0, lastChangeKm: 0, nextChangeKm: 60000, remainingKm: 60000, interval: 60000, percentage: 0 }));
+        const oil = Alerts.getOilChangeStatus(vehicle);
+        const vtv = Alerts.getVtvStatus(vehicle);
+        const creditInfo = _computeCreditInfo(vehicle);
+        const alertsSummary = _collectVehicleAlerts(vehicle, belt, oil, vtv, creditInfo);
 
-            if (v.telefonoAuxilio) {
-                btnGrua = `<a href="tel:${v.telefonoAuxilio}" style="width:100%; margin-top:var(--space-3); display:flex; justify-content:center; padding: 0.6rem; text-decoration:none; color:white; background:var(--color-danger); border-radius:var(--radius-md); font-weight:bold; align-items:center; gap:0.5rem; text-transform:uppercase; letter-spacing:0.5px; box-shadow:0 4px 6px rgba(239,68,68,0.2);"><span style="font-size:1.2rem;">🚨</span> ${I18n.t('veh_call_tow')}</a>`;
-            }
+        const userNameMap = {};
+        (users || []).forEach(u => {
+            if (u && u.id) userNameMap[String(u.id)] = u.name || u.username || '';
+        });
 
-            // Compact Info for Row
-            const statusBadge = `<span class="badge ${v.status === 'active' ? 'badge-success' : 'badge-warning'}" style="font-size:0.7rem; padding:2px 6px;">${v.status === 'active' ? I18n.t('veh_active') : I18n.t('veh_inactive')}</span>`;
-            const vtvStatusChar = vtv.level === 'danger' ? '🔴' : vtv.level === 'warning' ? '🟡' : vtv.level === 'ok' ? '🟢' : '⚪';
-            
-            // Oil Status calculation
-            const oil = Alerts.getOilChangeStatus(v);
-            let oilBadge = '';
-            if (oil.level === 'danger') {
-                oilBadge = `<span class="badge badge-danger" style="font-size:0.7rem;">🔴 ${I18n.t('oil_title') || 'Aceite'}: ${I18n.t('oil_expired') || 'Vencido'}</span>`;
-            } else if (oil.level === 'warning') {
-                oilBadge = `<span class="badge badge-warning" style="font-size:0.7rem;">🟡 ${I18n.t('oil_title') || 'Aceite'}: ${Units.formatDistance(oil.remainingKm)}</span>`;
-            } else if (oil.level === 'ok') {
-                oilBadge = `<span class="badge badge-success" style="font-size:0.7rem;">🟢 ${I18n.t('oil_title') || 'Aceite'}: ${Units.formatDistance(oil.remainingKm)}</span>`;
-            }
+        const shifts = Array.isArray(shiftsRaw) ? shiftsRaw : [];
+        const activeShifts = shifts
+            .filter(s => s && s.status === 'active')
+            .sort((a, b) => new Date(b.startTime || 0) - new Date(a.startTime || 0));
+        const activeShift = activeShifts[0] || null;
 
-            html += `
-                <div class="vehicle-expandable-row" style="background:var(--bg-card); border:1px solid var(--border-color); border-radius:var(--radius-xl); overflow:hidden; transition:all 0.2s ease; box-shadow:var(--shadow-sm);">
-                    
-                    <!-- HEADER: Row representation -->
-                    <div class="veh-header-row" onclick="VehiclesModule.toggleExpand('${v.id}')" 
-                         style="display:flex; align-items:center; justify-content:space-between; padding:var(--space-4); cursor:pointer; user-select:none; position:relative;">
-                        
-                        <div style="display:flex; align-items:center; gap:var(--space-3); flex:1;">
-                            <div style="background:rgba(99,102,241,0.1); border:1px solid rgba(99,102,241,0.2); width:42px; height:42px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:1.3rem; flex-shrink:0;">
-                                ${v.vehicleType === 'moto' ? '🏍️' : '🚗'}
-                            </div>
-                            <div style="min-width:0; overflow:hidden;">
-                                <div style="font-weight:700; font-size:1rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:#fff;">${v.name}</div>
-                                <div style="display:flex; align-items:center; gap:var(--space-2); font-size:0.75rem; color:var(--text-secondary); margin-top:2px; flex-wrap:wrap;">
-                                    <span style="background:var(--bg-tertiary); padding:1px 6px; border-radius:4px; font-weight:700; color:var(--text-primary); border:1px solid rgba(255,255,255,0.05);">${v.plate || '-'}</span>
-                                    <span>•</span>
-                                    <span>${v.year || '-'}</span>
-                                    ${v.vehicleType === 'moto' ? `
-                                        <span>•</span>
-                                        <span class="badge" style="font-size:0.68rem; padding:1px 6px; font-weight:700; background:rgba(245,158,11,0.2); color:#f59e0b; border:1px solid rgba(245,158,11,0.4);">
-                                            🏍️ ${v.motoSubType === 'cadete' ? '📦 Cadete' : '🙋‍♂️ Remis'}
-                                        </span>
-                                    ` : ''}
-                                    <span>•</span>
-                                    <span class="badge" style="font-size:0.68rem; padding:1px 6px; font-weight:700; ${v.motorType === 'electric' ? 'background:#10b981; color:#fff;' : (v.motorType === 'hybrid' ? 'background:#06b6d4; color:#fff;' : (v.motorType === 'nafta' ? 'background:#64748b; color:#fff;' : 'background:#3b82f6; color:#fff;'))}">
-                                        ${v.motorType === 'electric' ? '⚡ Eléctrico' : (v.motorType === 'hybrid' ? '🔋 Híbrido' : (v.motorType === 'nafta' ? '🛢️ Nafta' : '⛽ GNC'))}
-                                    </span>
-                                </div>
-                            </div>
+        const completedShifts = shifts
+            .filter(s => s && s.status === 'completed')
+            .sort((a, b) => new Date(b.endTime || b.startTime || 0) - new Date(a.endTime || a.startTime || 0));
+        const lastCompletedShift = completedShifts[0] || null;
+
+        const totalKm = completedShifts.reduce((sum, s) => {
+            const diff = (Number(s.endOdometer) || 0) - (Number(s.startOdometer) || 0);
+            return sum + (diff > 0 ? diff : 0);
+        }, 0);
+
+        const repairs = Array.isArray(repairsRaw) ? repairsRaw : [];
+        const totalEarnings = completedShifts.reduce((sum, s) => sum + (Number(s.earnings) || 0), 0);
+        const totalRepairs = repairs.reduce((sum, r) => sum + (Number(r.cost) || 0), 0);
+        const netBalance = totalEarnings - totalRepairs;
+
+        const statusInfo = _resolveVehicleStatus(vehicle, activeShift);
+        const motorMeta = _getMotorMeta(vehicle.motorType);
+
+        const currentDriverName = activeShift
+            ? (activeShift.driverName || userNameMap[String(activeShift.driverId)] || 'Chofer en turno')
+            : '';
+        const lastDriverName = !activeShift && lastCompletedShift
+            ? (lastCompletedShift.driverName || userNameMap[String(lastCompletedShift.driverId)] || '')
+            : '';
+
+        const isOwner = typeof Auth !== 'undefined' && Auth.isOwner();
+        const isMechanic = typeof Auth !== 'undefined' && typeof Auth.getRole === 'function' && Auth.getRole() === 'mechanic';
+        const canManageMaint = isOwner || isMechanic;
+
+        const safeId = _esc(vehicle.id);
+        const safeName = _esc(vehicle.name || 'Vehículo');
+        const safePlate = _esc(vehicle.plate || '-');
+        const safeYear = _esc(vehicle.year || '-');
+        const safeInsurance = _esc(vehicle.companiaSeguro || 'Sin aseguradora cargada');
+        const safeCoverage = _esc(vehicle.tipoCobertura || 'Cobertura sin especificar');
+        const safePhone = _esc(vehicle.telefonoAuxilio || '');
+        const cleanTelHref = vehicle.telefonoAuxilio ? String(vehicle.telefonoAuxilio).replace(/[^\d+*#]/g, '') : '';
+
+        // Aceite display
+        let oilValueHtml = '';
+        let oilSubText = '';
+        let oilPillClass = 'veh-pill-muted';
+        if (vehicle.motorType === 'electric') {
+            oilValueHtml = '⚡ No aplica';
+            oilSubText = 'Vehículo 100% eléctrico (sin aceite de motor)';
+            oilPillClass = 'veh-pill-success';
+        } else if (oil.level === 'danger') {
+            oilValueHtml = `🔴 Vencido (${Units.formatDistance(Math.abs(oil.remainingKm))})`;
+            oilSubText = vehicle.nextOilChangeKm ? `Límite: ${Units.formatDistance(vehicle.nextOilChangeKm)}` : '';
+            oilPillClass = 'veh-pill-danger';
+        } else if (oil.level === 'warning') {
+            oilValueHtml = `🟡 ${Units.formatDistance(oil.remainingKm)}`;
+            oilSubText = vehicle.nextOilChangeKm ? `Próximo cambio: ${Units.formatDistance(vehicle.nextOilChangeKm)}` : '';
+            oilPillClass = 'veh-pill-warning';
+        } else if (oil.level === 'ok') {
+            oilValueHtml = `🟢 ${Units.formatDistance(oil.remainingKm)}`;
+            oilSubText = vehicle.nextOilChangeKm ? `Próximo cambio: ${Units.formatDistance(vehicle.nextOilChangeKm)}` : '';
+            oilPillClass = 'veh-pill-success';
+        } else {
+            oilValueHtml = '⚪ Sin configurar';
+            oilSubText = 'Registrá el próximo cambio de aceite para activar la alerta';
+        }
+
+        // Correa display
+        const beltPillClass = belt.level === 'danger' ? 'veh-pill-danger' : (belt.level === 'warning' ? 'veh-pill-warning' : 'veh-pill-success');
+        const beltStatusLabel = belt.level === 'danger'
+            ? `🔴 Vencida (${Units.formatDistance(Math.abs(belt.remainingKm))} exced.)`
+            : (belt.level === 'warning'
+                ? `🟡 Próxima (${Units.formatDistance(belt.remainingKm)})`
+                : `🟢 ${Units.formatDistance(belt.remainingKm)}`);
+        const beltPct = Math.max(0, Math.min(100, Math.round(Number(belt.percentage) || 0)));
+
+        // RTO / VTV display
+        let vtvValueHtml = '⚪ Sin cargar';
+        let vtvSubText = 'Cargá la fecha de vencimiento de RTO / VTV';
+        let vtvPillClass = 'veh-pill-muted';
+        if (vtv.level === 'danger') {
+            vtvValueHtml = `🔴 ${I18n.t('vtv_expired') || 'Vencida'} (${Math.abs(vtv.daysLeft)}d atrás)`;
+            vtvSubText = `Venció el ${_formatShortDate(vehicle.vtvExpiryDate)}`;
+            vtvPillClass = 'veh-pill-danger';
+        } else if (vtv.level === 'warning') {
+            vtvValueHtml = `🟡 Vence en ${vtv.daysLeft} días`;
+            vtvSubText = `Vencimiento: ${_formatShortDate(vehicle.vtvExpiryDate)}`;
+            vtvPillClass = 'veh-pill-warning';
+        } else if (vtv.level === 'ok') {
+            vtvValueHtml = `🟢 Vigente (${vtv.daysLeft} días)`;
+            vtvSubText = `Vencimiento: ${_formatShortDate(vehicle.vtvExpiryDate)}`;
+            vtvPillClass = 'veh-pill-success';
+        }
+
+        // Active Alerts Strip (inside Mantenimiento y Alertas if any)
+        const alertsStripHtml = alertsSummary.count > 0 ? `
+            <div class="veh-fs-alert-banner ${alertsSummary.hasDanger ? 'is-danger' : 'is-warning'}">
+                <div class="veh-fs-alert-banner-title">
+                    ${alertsSummary.hasDanger ? '⚠️ Alertas activas en esta unidad' : '🟡 Avisos preventivos'}
+                </div>
+                <div class="veh-fs-alert-banner-list">
+                    ${alertsSummary.list.map(a => `
+                        <div class="veh-fs-alert-item">
+                            <span>${a.icon} <strong>${_esc(a.title)}</strong></span>
+                            ${a.detail ? `<span class="veh-fs-alert-detail">${_esc(a.detail)}</span>` : ''}
                         </div>
+                    `).join('')}
+                </div>
+            </div>
+        ` : '';
 
-                        <div style="display:flex; align-items:center; gap:var(--space-3); flex-shrink:0;">
-                            <div class="veh-mini-badges" style="display:flex; gap:4px;">
-                                ${vtvStatusChar === '🔴' || oil.level === 'danger' || belt.level === 'danger' ? '<span style="background:#ef4444; color:white; border-radius:50px; padding:2px 8px; font-size:0.7rem; font-weight:bold; animation:pulse 1.5s infinite;">⚠️ MANTENIMIENTO</span>' : ''}
-                                ${statusBadge}
-                            </div>
-                            <span id="veh-chevron-${v.id}" style="color:var(--text-tertiary); font-size:0.8rem; transition:transform 0.3s ease;">▶</span>
-                        </div>
+        // Cuotas Restantes block
+        let cuotasHtml = '';
+        if (creditInfo.isCredit) {
+            const dueNote = creditInfo.dueSoon
+                ? `<span class="veh-fs-inline-pill veh-pill-danger">⚠️ Vence en ${creditInfo.daysLeft}d</span>`
+                : (vehicle.diaVencimiento ? `<span class="veh-fs-subtext">Vencimiento mensual: día ${_esc(vehicle.diaVencimiento)}</span>` : '');
+            const almostDoneNote = creditInfo.almostDone
+                ? `<span class="veh-fs-inline-pill veh-pill-success">🎉 ${I18n.t('veh_installments_almost_done') || 'Últimas 3 cuotas'}</span>`
+                : '';
+            cuotasHtml = `
+                <div class="veh-fs-row">
+                    <div class="veh-fs-row-label">Cuotas Restantes</div>
+                    <div class="veh-fs-row-value">${creditInfo.restantes} cuotas <span class="veh-fs-row-muted">(${creditInfo.pagas} / ${creditInfo.totales} pagas)</span></div>
+                    <div class="veh-fs-row-sub">
+                        ${vehicle.valorCuota ? `Valor cuota: <strong>$${_formatCurrency(vehicle.valorCuota)}</strong>` : ''}
+                        ${vehicle.esPrendario ? ' • 🔒 Prendario' : ''}
                     </div>
-
-                    <!-- BODY: The expanded full card view (hidden by default) -->
-                    <div id="veh-body-${v.id}" class="veh-expanded-body" style="display:none; padding:0 var(--space-5) var(--space-5) var(--space-5); border-top:1px solid rgba(255,255,255,0.05); background:rgba(0,0,0,0.15);">
-                        
-                        <div style="display:flex; flex-wrap:wrap; gap:var(--space-2); margin:var(--space-4) 0 var(--space-4) 0; align-items:center;">
-                            <button class="btn btn-sm btn-secondary" onclick="event.stopPropagation(); Router.navigate('vehicle-costs'); setTimeout(() => VehicleCostsModule.selectVehicle('${v.id}'), 150);" style="font-size:0.75rem; font-weight:700; background:rgba(56, 189, 248, 0.15); border:1px solid rgba(56, 189, 248, 0.4); color:#38bdf8;">
-                                📊 Ver Costos x Km
-                            </button>
-                            ${v.vehicleType === 'moto' ? `
-                                <span class="badge" style="font-size:0.72rem; background:rgba(245,158,11,0.18); color:#f59e0b; border:1px solid rgba(245,158,11,0.4); font-weight:700;">
-                                    🏍️ Motocicleta — ${v.motoSubType === 'cadete' ? '📦 Cadetería / Envíos' : '🙋‍♂️ Remis / Pasajeros'}
-                                </span>
-                            ` : ''}
-                            ${v.companiaSeguro ? `<span class="badge" style="font-size:0.7rem; background:var(--bg-tertiary); color:var(--text-secondary); border:1px solid rgba(255,255,255,0.1);">🛡️ ${v.companiaSeguro}</span>` : ''}
-                            ${financialBadge}
-                            ${alertsBadge}
-                            ${belt.level !== 'ok' ? `
-                                <span class="badge badge-${belt.level === 'danger' ? 'danger' : 'warning'}" style="font-size:0.7rem;">
-                                    ${belt.level === 'danger' ? '🔴' : '🟡'} ${I18n.t('maint_timing_belt')}
-                                </span>
-                            ` : '<span class="badge badge-success" style="font-size:0.7rem;">🟢 Correa de Distribución</span>'}
-                            ${oilBadge}
-                            ${vtvBadge}
-                            ${v.zonaBaseLabel ? `<span class="badge" style="font-size:0.7rem; background:var(--bg-tertiary); color:var(--text-secondary);">📍 ${v.zonaBaseLabel}</span>` : ''}
-                        </div>
-
-                        <div class="vehicle-stats" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:var(--space-3); margin-bottom:var(--space-4);">
-                            <div class="vehicle-stat" style="background:rgba(30, 41, 59, 0.5); border:1px solid rgba(255,255,255,0.03);">
-                                <div class="vehicle-stat-value" style="font-size:1.1rem;">${Units.formatDistance(v.currentOdometer || 0)}</div>
-                                <div class="vehicle-stat-label">${I18n.t('veh_odometer')}</div>
-                            </div>
-                            <div class="vehicle-stat" style="background:rgba(30, 41, 59, 0.5); border:1px solid rgba(255,255,255,0.03);">
-                                <div class="vehicle-stat-value" style="font-size:1.1rem;">${Units.formatDistance(totalKm)}</div>
-                                <div class="vehicle-stat-label">${I18n.t('shift_total_km')}</div>
-                            </div>
-                            <div class="vehicle-stat" style="background:rgba(30, 41, 59, 0.5); border:1px solid rgba(255,255,255,0.03); border-bottom: 2px solid ${oil.level === 'danger' ? '#ef4444' : oil.level === 'warning' ? '#f59e0b' : '#10b981'};">
-                                <div class="vehicle-stat-value" style="font-size:1.1rem; color: ${oil.level === 'danger' ? '#fca5a5' : '#fff'};">
-                                    ${oil.remainingKm !== null ? Units.formatDistance(oil.remainingKm) : '--'}
-                                </div>
-                                <div class="vehicle-stat-label">Rest. Aceite</div>
-                            </div>
-                            <div class="vehicle-stat" style="background:rgba(30, 41, 59, 0.5); border:1px solid rgba(255,255,255,0.03); border-bottom: 2px solid ${belt.level === 'danger' ? '#ef4444' : belt.level === 'warning' ? '#f59e0b' : '#10b981'};">
-                                <div class="vehicle-stat-value" style="font-size:1.1rem; color: ${belt.level === 'danger' ? '#fca5a5' : '#fff'};">
-                                    ${Units.formatDistance(belt.remainingKm)}
-                                </div>
-                                <div class="vehicle-stat-label">Rest. Correa</div>
-                            </div>
-                            <div class="vehicle-stat" style="background:rgba(30, 41, 59, 0.5); border:1px solid rgba(255,255,255,0.03);">
-                                <div class="vehicle-stat-value" style="font-size:1.1rem;">${v.metodoPago === 'Crédito' ? v.cuotasTotales - (v.cuotasPagas||0) : '-'}</div>
-                                <div class="vehicle-stat-label">Cuotas Rest.</div>
-                            </div>
-                        </div>
-
-                        ${Auth.isOwner() ? `
-                            <div style="display:flex; flex-wrap:wrap; gap:var(--space-2); border-top:1px solid rgba(255,255,255,0.05); padding-top:var(--space-4);">
-                                <button class="btn btn-ghost btn-sm" onclick="event.stopPropagation(); VehiclesModule.showForm('${v.id}')" style="font-size:0.8rem;">
-                                    ✏️ ${I18n.t('edit')}
-                                </button>
-                                <button class="btn btn-ghost btn-sm" onclick="event.stopPropagation(); VehiclesModule.showVtvEditor('${v.id}')" style="font-size:0.8rem;">
-                                    🔧 ${I18n.t('vtv_title')}
-                                </button>
-                                <button class="btn btn-ghost btn-sm" onclick="event.stopPropagation(); VehiclesModule.deleteVehicle('${v.id}')" style="font-size:0.8rem; color:#ef4444;">
-                                    🗑️ ${I18n.t('delete')}
-                                </button>
-                            </div>
-                        ` : ''}
-                        
-                        ${v.telefonoAuxilio ? `
-                            <div style="margin-top:var(--space-3);" onclick="event.stopPropagation();">
-                                ${btnGrua}
-                            </div>
-                        ` : ''}
-                    </div>
+                    ${(dueNote || almostDoneNote) ? `<div class="veh-fs-row-tags">${dueNote}${almostDoneNote}</div>` : ''}
+                </div>
+            `;
+        } else {
+            cuotasHtml = `
+                <div class="veh-fs-row">
+                    <div class="veh-fs-row-label">Cuotas Restantes</div>
+                    <div class="veh-fs-row-value veh-fs-row-muted">Contado (Sin cuotas)</div>
                 </div>
             `;
         }
-        return html;
+
+        // Tow button at the very bottom of Acciones y Emergencia
+        const towButtonHtml = vehicle.telefonoAuxilio
+            ? `<a href="tel:${_esc(cleanTelHref || safePhone)}" class="veh-fs-tow-btn">
+                    <span class="veh-fs-tow-icon">🚨</span>
+                    <span>${I18n.t('veh_call_tow') || 'LLAMAR GRÚA'}</span>
+                    <span class="veh-fs-tow-phone">(${safePhone})</span>
+               </a>`
+            : (isOwner
+                ? `<button type="button" class="veh-fs-tow-btn veh-fs-tow-btn-empty" onclick="VehiclesModule.showForm('${safeId}')">
+                        <span class="veh-fs-tow-icon">🚨</span>
+                        <span>${I18n.t('veh_call_tow') || 'LLAMAR GRÚA'} — Cargar teléfono de auxilio</span>
+                   </button>`
+                : `<button type="button" class="veh-fs-tow-btn veh-fs-tow-btn-empty" disabled>
+                        <span class="veh-fs-tow-icon">🚨</span>
+                        <span>${I18n.t('veh_call_tow') || 'LLAMAR GRÚA'} — Sin teléfono cargado</span>
+                   </button>`);
+
+        const overlayHtml = `
+            <header class="veh-fs-header">
+                <div class="veh-fs-header-inner">
+                    <div class="veh-fs-topbar">
+                        <button type="button" class="veh-fs-back-btn" onclick="VehiclesModule.closeDetail()" aria-label="Volver a Vehículos">
+                            <span>←</span>
+                            <span>Volver</span>
+                        </button>
+                        <button type="button" class="veh-fs-close-btn" onclick="VehiclesModule.closeDetail()" aria-label="Cerrar ventana">
+                            ✕
+                        </button>
+                    </div>
+                    <div class="veh-fs-identity">
+                        <div class="veh-fs-title-row">
+                            <span class="veh-fs-title-icon">${vehicle.vehicleType === 'moto' ? '🏍️' : '🚗'}</span>
+                            <h2 class="veh-fs-title">${safeName}</h2>
+                        </div>
+                        <div class="veh-fs-chips">
+                            <span class="veh-fs-chip veh-fs-chip-plate">${safePlate}</span>
+                            <span class="veh-fs-chip">${safeYear}</span>
+                            <span class="veh-fs-chip" style="background:${motorMeta.bg}; border-color:${motorMeta.border}; color:${motorMeta.color};">
+                                ${motorMeta.icon} ${motorMeta.label}
+                            </span>
+                            ${vehicle.vehicleType === 'moto' ? `
+                                <span class="veh-fs-chip" style="background:rgba(245,158,11,0.18); border-color:rgba(245,158,11,0.4); color:#fbbf24;">
+                                    ${vehicle.motoSubType === 'cadete' ? '📦 Cadete' : '🙋‍♂️ Remis'}
+                                </span>
+                            ` : ''}
+                            <span class="veh-status-badge ${statusInfo.badgeClass}">${statusInfo.icon} ${statusInfo.label}</span>
+                        </div>
+                    </div>
+                </div>
+            </header>
+
+            <div class="veh-fs-body" id="veh-fs-scroll-body">
+                <div class="veh-fs-column">
+
+                    <!-- 1) TURNO Y ODÓMETRO -->
+                    <section class="veh-fs-section" data-section="turno-odometro">
+                        <h3 class="veh-fs-section-title">⏱️ Turno y Odómetro</h3>
+                        <div class="veh-fs-row-list">
+                            <div class="veh-fs-row">
+                                <div class="veh-fs-row-label">Chofer actual</div>
+                                <div class="veh-fs-row-value ${currentDriverName ? 'is-highlight' : 'veh-fs-row-muted'}">
+                                    ${currentDriverName ? `👤 ${_esc(currentDriverName)}` : 'Sin chofer en turno'}
+                                </div>
+                                ${lastDriverName ? `<div class="veh-fs-row-sub">Último chofer registrado: ${_esc(lastDriverName)}</div>` : ''}
+                            </div>
+
+                            <div class="veh-fs-row">
+                                <div class="veh-fs-row-label">Estado del turno</div>
+                                <div class="veh-fs-row-value">
+                                    ${activeShift
+                                        ? `<span class="veh-fs-inline-pill veh-pill-success">🟢 En turno activo</span>`
+                                        : `<span class="veh-fs-inline-pill veh-pill-muted">⚪ Sin turno activo</span>`}
+                                </div>
+                                <div class="veh-fs-row-sub">
+                                    ${activeShift
+                                        ? `${_formatShiftStart(activeShift.startTime)}${activeShift.startOdometer ? ` • Inicio: ${Units.formatDistance(activeShift.startOdometer)}` : ''}`
+                                        : (statusInfo.key === 'maintenance' || statusInfo.key === 'inactive' ? 'Unidad fuera de servicio / En taller' : 'Unidad lista para iniciar turno')}
+                                </div>
+                            </div>
+
+                            <div class="veh-fs-row">
+                                <div class="veh-fs-row-label">${I18n.t('veh_odometer') || 'Odómetro'}</div>
+                                <div class="veh-fs-row-value veh-fs-value-lg">${Units.formatDistance(vehicle.currentOdometer || 0)}</div>
+                            </div>
+
+                            <div class="veh-fs-row">
+                                <div class="veh-fs-row-label">${I18n.t('shift_total_km') || 'KM Recorridos'}</div>
+                                <div class="veh-fs-row-value veh-fs-value-lg">${Units.formatDistance(totalKm)}</div>
+                                <div class="veh-fs-row-sub">${completedShifts.length} ${completedShifts.length === 1 ? 'turno completado' : 'turnos completados'}${vehicle.zonaBaseLabel ? ` • 📍 ${_esc(vehicle.zonaBaseLabel)}` : ''}</div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- 2) MANTENIMIENTO Y ALERTAS -->
+                    <section class="veh-fs-section" data-section="mantenimiento-alertas">
+                        <h3 class="veh-fs-section-title">🔧 Mantenimiento y Alertas</h3>
+                        ${alertsStripHtml}
+                        <div class="veh-fs-row-list">
+                            <div class="veh-fs-row">
+                                <div class="veh-fs-row-label">Rest. Aceite</div>
+                                <div class="veh-fs-row-value">
+                                    <span class="veh-fs-inline-pill ${oilPillClass}">${oilValueHtml}</span>
+                                </div>
+                                ${oilSubText ? `<div class="veh-fs-row-sub">${_esc(oilSubText)}</div>` : ''}
+                            </div>
+
+                            <div class="veh-fs-row">
+                                <div class="veh-fs-row-label">Rest. Correa</div>
+                                <div class="veh-fs-row-value">
+                                    <span class="veh-fs-inline-pill ${beltPillClass}">${beltStatusLabel}</span>
+                                </div>
+                                <div class="veh-fs-progress-track" aria-hidden="true">
+                                    <div class="veh-fs-progress-fill is-${belt.level}" style="width:${beltPct}%;"></div>
+                                </div>
+                            </div>
+
+                            <div class="veh-fs-row">
+                                <div class="veh-fs-row-label">${I18n.t('maint_timing_belt') || 'Correa de Distribución'}</div>
+                                <div class="veh-fs-row-value">Próximo cambio: ${Units.formatDistance(belt.nextChangeKm)}</div>
+                                <div class="veh-fs-row-sub">Último cambio: ${Units.formatDistance(belt.lastChangeKm)} • Intervalo: ${Units.formatDistance(belt.interval)}</div>
+                                ${canManageMaint ? `
+                                    <div class="veh-fs-inline-actions">
+                                        <button type="button" class="veh-fs-btn veh-fs-btn-accent" onclick="VehiclesModule.openBeltEditor('${safeId}')">
+                                            🔧 Gestionar Correa de Distribución
+                                        </button>
+                                        ${vehicle.motorType !== 'electric' ? `
+                                            <button type="button" class="veh-fs-btn veh-fs-btn-secondary" onclick="VehiclesModule.openOilEditor('${safeId}')">
+                                                🛢️ Registrar Cambio de Aceite
+                                            </button>
+                                        ` : ''}
+                                    </div>
+                                ` : ''}
+                            </div>
+
+                            <div class="veh-fs-row">
+                                <div class="veh-fs-row-label">Próxima ${I18n.t('vtv_title') || 'RTO / VTV'}</div>
+                                <div class="veh-fs-row-value">
+                                    <span class="veh-fs-inline-pill ${vtvPillClass}">${vtvValueHtml}</span>
+                                </div>
+                                <div class="veh-fs-row-sub">
+                                    ${_esc(vtvSubText)}${vehicle.vtvIssueDate ? ` • Otorgada: ${_formatShortDate(vehicle.vtvIssueDate)}` : ''}
+                                </div>
+                                ${isOwner ? `
+                                    <div class="veh-fs-inline-actions">
+                                        <button type="button" class="veh-fs-btn veh-fs-btn-secondary" onclick="VehiclesModule.showVtvEditor('${safeId}')">
+                                            📋 Actualizar RTO / VTV
+                                        </button>
+                                    </div>
+                                ` : ''}
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- 3) FINANZAS Y COSTOS -->
+                    <section class="veh-fs-section" data-section="finanzas-costos">
+                        <h3 class="veh-fs-section-title">💰 Finanzas y Costos</h3>
+                        <div class="veh-fs-row-list">
+                            <div class="veh-fs-row veh-fs-row-cta">
+                                <button type="button" class="veh-fs-btn veh-fs-btn-info" onclick="VehiclesModule.openVehicleCosts('${safeId}')">
+                                    📊 Ver Costos x Km
+                                </button>
+                            </div>
+
+                            <div class="veh-fs-row">
+                                <div class="veh-fs-row-label">Seguro</div>
+                                <div class="veh-fs-row-value">🛡️ ${safeInsurance}</div>
+                                <div class="veh-fs-row-sub">
+                                    ${safeCoverage}${vehicle.costoSeguroMensual !== undefined && vehicle.costoSeguroMensual !== null && vehicle.costoSeguroMensual !== '' ? ` • $${_formatCurrency(vehicle.costoSeguroMensual)}/mes` : ''}
+                                </div>
+                            </div>
+
+                            ${cuotasHtml}
+
+                            <div class="veh-fs-row">
+                                <div class="veh-fs-row-label">Balance del vehículo</div>
+                                <div class="veh-fs-balance-stack">
+                                    <div class="veh-fs-balance-line">
+                                        <span>Ingresos (Turnos)</span>
+                                        <strong class="veh-text-success">+$${_formatCurrency(totalEarnings)}</strong>
+                                    </div>
+                                    <div class="veh-fs-balance-line">
+                                        <span>Gastos (Reparaciones · ${repairs.length})</span>
+                                        <strong class="veh-text-danger">-$${_formatCurrency(totalRepairs)}</strong>
+                                    </div>
+                                    <div class="veh-fs-balance-line is-total">
+                                        <span>Balance Neto</span>
+                                        <strong class="${netBalance >= 0 ? 'veh-text-success' : 'veh-text-danger'}">
+                                            ${netBalance >= 0 ? '+' : '-'}$${_formatCurrency(Math.abs(netBalance))}
+                                        </strong>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- 4) ACCIONES Y EMERGENCIA -->
+                    <section class="veh-fs-section" data-section="acciones-emergencia">
+                        <h3 class="veh-fs-section-title">🚨 Acciones y Emergencia</h3>
+                        <div class="veh-fs-action-stack">
+                            ${isOwner ? `
+                                <button type="button" class="veh-fs-btn veh-fs-btn-primary" onclick="VehiclesModule.showForm('${safeId}')">
+                                    ✏️ ${I18n.t('edit') || 'Editar'} Vehículo
+                                </button>
+                                <button type="button" class="veh-fs-btn veh-fs-btn-danger-outline" onclick="VehiclesModule.deleteVehicle('${safeId}')">
+                                    🗑️ ${I18n.t('delete') || 'Eliminar'} Vehículo
+                                </button>
+                            ` : ''}
+                            ${towButtonHtml}
+                        </div>
+                    </section>
+
+                </div>
+            </div>
+        `;
+
+        let overlay = document.getElementById('vehicle-detail-fullscreen-modal');
+        const prevScrollTop = (options.preserveScroll && overlay)
+            ? (document.getElementById('veh-fs-scroll-body')?.scrollTop || 0)
+            : 0;
+
+        if (!overlay) {
+            overlay = document.createElement('div');
+            overlay.id = 'vehicle-detail-fullscreen-modal';
+            overlay.className = 'veh-fs-overlay';
+            overlay.setAttribute('role', 'dialog');
+            overlay.setAttribute('aria-modal', 'true');
+            document.body.appendChild(overlay);
+        }
+
+        overlay.setAttribute('aria-label', `Detalle de ${vehicle.name || 'Vehículo'}`);
+        overlay.innerHTML = overlayHtml;
+        document.body.classList.add('veh-fs-open');
+
+        if (prevScrollTop > 0) {
+            const scrollBody = document.getElementById('veh-fs-scroll-body');
+            if (scrollBody) scrollBody.scrollTop = prevScrollTop;
+        }
+
+        if (!_escKeyHandler) {
+            _escKeyHandler = (e) => {
+                if (e.key === 'Escape') {
+                    // Si hay un modal superior de edición/confirmación abierto, no cerrar la vista de vehículo
+                    if (document.querySelector('.modal-overlay')) return;
+                    closeDetail();
+                }
+            };
+            window.addEventListener('keydown', _escKeyHandler);
+        }
+
+        // Botón físico / gesto Atrás en Android (Capacitor): cierra el modal superior o el detalle fullscreen
+        if (!_capBackListener) {
+            try {
+                const capApp = typeof window !== 'undefined' && window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+                if (capApp && typeof capApp.addListener === 'function') {
+                    const maybePromise = capApp.addListener('backButton', () => {
+                        if (document.querySelector('.modal-overlay')) {
+                            if (typeof Components !== 'undefined' && typeof Components.closeModal === 'function') {
+                                Components.closeModal();
+                            }
+                            return;
+                        }
+                        if (_openVehicleId) {
+                            closeDetail();
+                        }
+                    });
+                    _capBackListener = maybePromise;
+                }
+            } catch (_) {}
+        }
+    }
+
+    function closeDetail() {
+        _openVehicleId = null;
+        const overlay = document.getElementById('vehicle-detail-fullscreen-modal');
+        if (overlay) {
+            overlay.remove();
+        }
+        document.body.classList.remove('veh-fs-open');
+        if (_escKeyHandler) {
+            window.removeEventListener('keydown', _escKeyHandler);
+            _escKeyHandler = null;
+        }
+        if (_capBackListener) {
+            const handle = _capBackListener;
+            _capBackListener = null;
+            try {
+                if (typeof handle.then === 'function') {
+                    handle.then(h => { if (h && typeof h.remove === 'function') h.remove(); }).catch(() => {});
+                } else if (typeof handle.remove === 'function') {
+                    handle.remove();
+                }
+            } catch (_) {}
+        }
+    }
+
+    function cleanup() {
+        closeDetail();
+    }
+
+    async function openVehicleCosts(vehicleId) {
+        closeDetail();
+        await Router.navigate('vehicle-costs');
+        setTimeout(() => {
+            if (typeof VehicleCostsModule !== 'undefined' && typeof VehicleCostsModule.selectVehicle === 'function') {
+                VehicleCostsModule.selectVehicle(vehicleId);
+            }
+        }, 150);
+    }
+
+    async function openBeltEditor(vehicleId) {
+        try {
+            if (typeof MaintenanceModule === 'undefined') {
+                await Router.loadModule('maintenance');
+            }
+            if (typeof MaintenanceModule !== 'undefined' && typeof MaintenanceModule.registerBeltChange === 'function') {
+                MaintenanceModule.registerBeltChange(vehicleId);
+            } else {
+                closeDetail();
+                Router.navigate('maintenance');
+            }
+        } catch (err) {
+            console.error('Error abriendo editor de correa:', err);
+            closeDetail();
+            Router.navigate('maintenance');
+        }
+    }
+
+    async function openOilEditor(vehicleId) {
+        try {
+            if (typeof OilModule === 'undefined') {
+                await Router.loadModule('maintenance');
+            }
+            if (typeof OilModule !== 'undefined' && typeof OilModule.registerOilChange === 'function') {
+                OilModule.registerOilChange(vehicleId);
+            } else {
+                closeDetail();
+                Router.navigate('oil');
+            }
+        } catch (err) {
+            console.error('Error abriendo editor de aceite:', err);
+            closeDetail();
+            Router.navigate('oil');
+        }
     }
 
     async function showForm(vehicleId = null) {
@@ -374,7 +947,8 @@ const VehiclesModule = (() => {
                 <div class="form-group">
                     <label class="form-label">${I18n.t('veh_status')} *</label>
                     <select class="form-select" id="vehStatus">
-                        <option value="active" ${vehicle?.status === 'active' ? 'selected' : ''}>${I18n.t('veh_active')}</option>
+                        <option value="active" ${!vehicle || vehicle?.status === 'active' ? 'selected' : ''}>${I18n.t('veh_active')} / Disponible</option>
+                        <option value="maintenance" ${vehicle?.status === 'maintenance' ? 'selected' : ''}>🔧 En taller</option>
                         <option value="inactive" ${vehicle?.status === 'inactive' ? 'selected' : ''}>${I18n.t('veh_inactive')}</option>
                     </select>
                 </div>
@@ -691,29 +1265,33 @@ const VehiclesModule = (() => {
         if (vtvExpiryDate) data.vtvExpiryDate = vtvExpiryDate;
 
         if (vehicleId && vehicleId !== '' && vehicleId !== 'null') {
-            // Preservar datos existentes que no están en el form
+            // Preservar datos existentes que no están en el form (aceite, neumáticos, VTV, zona base, etc.)
             const existing = await DB.get('vehicles', vehicleId);
+            const merged = Object.assign({}, existing || {}, data, { id: vehicleId });
             if (existing) {
-                if (!vtvIssueDate && existing.vtvIssueDate) data.vtvIssueDate = existing.vtvIssueDate;
-                if (!vtvExpiryDate && existing.vtvExpiryDate) data.vtvExpiryDate = existing.vtvExpiryDate;
-                // Preservar zona base si no se proporcionó
-                if (!zonaBaseLabel && existing.zonaBaseLabel) data.zonaBaseLabel = existing.zonaBaseLabel;
-                if (isNaN(zonaBaseLat) && existing.zonaBaseLat) data.zonaBaseLat = existing.zonaBaseLat;
-                if (isNaN(zonaBaseLng) && existing.zonaBaseLng) data.zonaBaseLng = existing.zonaBaseLng;
-                if (!data.zonaBaseRadiusM && existing.zonaBaseRadiusM) data.zonaBaseRadiusM = existing.zonaBaseRadiusM;
-                // Preservar parámetros de mantenimiento si no existieran en el post
-                if (data.beltIntervalKm === undefined && existing.beltIntervalKm !== undefined) data.beltIntervalKm = existing.beltIntervalKm;
-                if (data.beltWarningKm === undefined && existing.beltWarningKm !== undefined) data.beltWarningKm = existing.beltWarningKm;
+                if (!vtvIssueDate && existing.vtvIssueDate) merged.vtvIssueDate = existing.vtvIssueDate;
+                if (!vtvExpiryDate && existing.vtvExpiryDate) merged.vtvExpiryDate = existing.vtvExpiryDate;
+                if (!zonaBaseLabel && existing.zonaBaseLabel) merged.zonaBaseLabel = existing.zonaBaseLabel;
+                if (isNaN(zonaBaseLat) && existing.zonaBaseLat) merged.zonaBaseLat = existing.zonaBaseLat;
+                if (isNaN(zonaBaseLng) && existing.zonaBaseLng) merged.zonaBaseLng = existing.zonaBaseLng;
+                if (!merged.zonaBaseRadiusM && existing.zonaBaseRadiusM) merged.zonaBaseRadiusM = existing.zonaBaseRadiusM;
+                if (merged.beltIntervalKm === undefined && existing.beltIntervalKm !== undefined) merged.beltIntervalKm = existing.beltIntervalKm;
+                if (merged.beltWarningKm === undefined && existing.beltWarningKm !== undefined) merged.beltWarningKm = existing.beltWarningKm;
             }
-            data.id = vehicleId;
-            await DB.put('vehicles', data);
+            await DB.put('vehicles', merged);
         } else {
             await DB.add('vehicles', data);
         }
 
         Components.closeModal();
         Components.showToast(I18n.t('success') + ' ✅', 'success');
-        Router.navigate('vehicles');
+        if (_openVehicleId && vehicleId && String(_openVehicleId) === String(vehicleId)) {
+            await _refreshListInPlace();
+            await openDetail(vehicleId, { preserveScroll: true });
+        } else {
+            const refreshed = await _refreshListInPlace();
+            if (!refreshed) Router.navigate('vehicles');
+        }
     }
 
     // --- Editor RTO/VTV para vehículos existentes ---
@@ -760,7 +1338,13 @@ const VehiclesModule = (() => {
         await DB.put('vehicles', vehicle);
         Components.closeModal();
         Components.showToast(I18n.t('success') + ' ✅', 'success');
-        Router.navigate('vehicles');
+        if (_openVehicleId && String(_openVehicleId) === String(vehicleId)) {
+            await _refreshListInPlace();
+            await openDetail(vehicleId, { preserveScroll: true });
+        } else {
+            const refreshed = await _refreshListInPlace();
+            if (!refreshed) Router.navigate('vehicles');
+        }
     }
 
     function deleteVehicle(id) {
@@ -768,8 +1352,10 @@ const VehiclesModule = (() => {
             I18n.t('veh_delete_confirm'),
             async () => {
                 await DB.remove('vehicles', id);
+                closeDetail();
                 Components.showToast(I18n.t('success'), 'success');
-                Router.navigate('vehicles');
+                const refreshed = await _refreshListInPlace();
+                if (!refreshed) Router.navigate('vehicles');
             }
         );
     }
@@ -802,34 +1388,7 @@ const VehiclesModule = (() => {
     }
 
     function toggleExpand(vehicleId) {
-        const body = document.getElementById(`veh-body-${vehicleId}`);
-        const chevron = document.getElementById(`veh-chevron-${vehicleId}`);
-        if (!body) return;
-
-        const isOpen = body.style.display !== 'none';
-        
-        // Close all others if desired? (Optional usability choice, keeps UI very clean)
-        document.querySelectorAll('.veh-expanded-body').forEach(b => {
-            if (b.id !== `veh-body-${vehicleId}`) {
-                b.style.display = 'none';
-                const targetId = b.id.replace('veh-body-', '');
-                const targetChev = document.getElementById(`veh-chevron-${targetId}`);
-                if (targetChev) targetChev.style.transform = 'rotate(0deg)';
-            }
-        });
-
-        if (isOpen) {
-            body.style.display = 'none';
-            if (chevron) chevron.style.transform = 'rotate(0deg)';
-        } else {
-            body.style.display = 'block';
-            if (chevron) chevron.style.transform = 'rotate(90deg)';
-            // Add slight glow hover effect to show active
-            body.parentElement.style.borderColor = 'var(--color-primary)';
-            setTimeout(() => {
-                body.parentElement.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-            }, 100);
-        }
+        return openDetail(vehicleId);
     }
 
     function onMotorTypeChanged() {
@@ -950,8 +1509,10 @@ const VehiclesModule = (() => {
         }
     }
 
-    return { 
-        render, showForm, saveVehicle, deleteVehicle, showVtvEditor, saveVtv,
+    return {
+        render, openDetail, closeDetail, cleanup,
+        openVehicleCosts, openBeltEditor, openOilEditor,
+        showForm, saveVehicle, deleteVehicle, showVtvEditor, saveVtv,
         calcRemaining, toggleFinanceFields, togglePrendario, toggleExpand,
         onMotorTypeChanged, onVehicleTypeChange, onMotoSubtypeChange
     };

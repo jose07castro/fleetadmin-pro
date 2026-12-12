@@ -4448,7 +4448,7 @@ const CopilotModule = (() => {
                 background: transparent !important;
                 border: none;
                 box-shadow: none;
-                z-index: 2147483647;
+                z-index: 2147483630;
                 box-sizing: border-box;
                 transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
                 opacity: 0;
