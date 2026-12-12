@@ -1348,14 +1348,29 @@ const VehiclesModule = (() => {
     }
 
     function deleteVehicle(id) {
+        const targetId = String(id || _openVehicleId || '').trim();
+        if (!targetId || targetId === 'undefined' || targetId === 'null') {
+            Components.showToast('Error: ID de vehículo inválido. Volvé a abrir la unidad e intentá nuevamente.', 'danger');
+            return;
+        }
+
         Components.confirm(
             I18n.t('veh_delete_confirm'),
             async () => {
-                await DB.remove('vehicles', id);
+                const removed = await DB.remove('vehicles', targetId);
+                if (removed === false) {
+                    throw new Error('No se pudo eliminar el vehículo en la base de datos (ID inválido o sin permisos).');
+                }
                 closeDetail();
-                Components.showToast(I18n.t('success'), 'success');
+                try {
+                    const rowBtn = document.querySelector(`.veh-compact-btn[data-vehicle-id="${targetId.replace(/"/g, '\\"')}"]`);
+                    if (rowBtn) rowBtn.remove();
+                } catch (_) {}
+                Components.showToast('Vehículo eliminado ✅', 'success');
                 const refreshed = await _refreshListInPlace();
-                if (!refreshed) Router.navigate('vehicles');
+                if (!refreshed) {
+                    await Router.navigate('vehicles');
+                }
             }
         );
     }

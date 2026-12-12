@@ -414,7 +414,7 @@ const Components = (() => {
     function showToast(message, type = 'success') {
         const toast = document.createElement('div');
         toast.className = `alert-banner alert-banner-${type}`;
-        toast.style.cssText = 'position:fixed;bottom:20px;right:20px;z-index:2000;max-width:400px;box-shadow:var(--shadow-lg);';
+        toast.style.cssText = 'position:fixed;bottom:20px;right:20px;z-index:100005;max-width:400px;box-shadow:var(--shadow-lg);';
         toast.innerHTML = `
             <span class="alert-icon">${type === 'success' ? '✅' : type === 'danger' ? '❌' : '⚠️'}</span>
             <div class="alert-content">${message}</div>
@@ -515,10 +515,41 @@ const Components = (() => {
 
     // --- Confirmación ---
     function confirm(message, onConfirm) {
+        const suffix = Date.now() + '_' + Math.floor(Math.random() * 10000);
+        const cancelBtnId = 'modalCancelBtn_' + suffix;
+        const confirmBtnId = 'modalConfirmBtn_' + suffix;
+
         showModal(I18n.t('confirm'), `<p>${message}</p>`, `
-            <button class="btn btn-secondary" onclick="Components.closeModal()">${I18n.t('cancel')}</button>
-            <button class="btn btn-danger" onclick="Components.closeModal(); (${onConfirm.toString()})()">${I18n.t('confirm')}</button>
+            <button type="button" class="btn btn-secondary" id="${cancelBtnId}">${I18n.t('cancel')}</button>
+            <button type="button" class="btn btn-danger" id="${confirmBtnId}">${I18n.t('confirm')}</button>
         `);
+
+        const cancelBtn = document.getElementById(cancelBtnId);
+        if (cancelBtn) {
+            cancelBtn.addEventListener('click', () => closeModal());
+        }
+
+        const confirmBtn = document.getElementById(confirmBtnId);
+        if (confirmBtn) {
+            confirmBtn.addEventListener('click', async () => {
+                if (confirmBtn.disabled) return;
+                confirmBtn.disabled = true;
+                const originalText = confirmBtn.textContent;
+                confirmBtn.textContent = 'Procesando...';
+                try {
+                    if (typeof onConfirm === 'function') {
+                        await onConfirm();
+                    }
+                    closeModal();
+                } catch (err) {
+                    console.error('❌ Error en acción confirmada:', err);
+                    confirmBtn.disabled = false;
+                    confirmBtn.textContent = originalText;
+                    const errMsg = (err && err.message) ? err.message : String(err || 'Error inesperado');
+                    showToast('Error: ' + errMsg, 'danger');
+                }
+            });
+        }
     }
 
     // --- Modal de Colaboración Internacional ---

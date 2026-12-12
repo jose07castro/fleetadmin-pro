@@ -303,19 +303,51 @@ const DB = (() => {
 
     async function remove(storeName, id) {
         // TRABA DE SEGURIDAD: Evita borrar la colección entera si el ID viene vacío
-        if (!id || String(id).trim() === '' || id === 'undefined' || id === 'null') {
+        const cleanId = (id !== null && id !== undefined) ? String(id).trim() : '';
+        if (!cleanId || cleanId === 'undefined' || cleanId === 'null') {
             console.error(`🚨 ERROR CRÍTICO PREVENIDO: Intento de borrar en [${storeName}] con ID vacío/inválido. Múltiple pérdida de datos evitada.`);
             return false;
         }
-        await db.ref(`${fleetPath(storeName)}/${id}`).remove();
+        const collectionPath = fleetPath(storeName);
+        const directRef = db.ref(`${collectionPath}/${cleanId}`);
+        let existedDirect = true;
         try {
-            localStorage.removeItem(`${CACHE_PREFIX}${storeName}_${id}`);
+            const directSnap = await fetchWithTimeout(directRef, 5000);
+            existedDirect = Boolean(directSnap && directSnap.exists());
+        } catch (_) {
+            existedDirect = true;
+        }
+
+        if (existedDirect) {
+            await directRef.remove();
+        } else {
+            // Fallback seguro para registros heredados cuya clave de Firebase difiere del campo interno .id
+            const colSnap = await fetchWithTimeout(db.ref(collectionPath), 7000);
+            const colVal = colSnap && colSnap.val ? colSnap.val() : null;
+            let matchedKey = null;
+            if (colVal && typeof colVal === 'object') {
+                for (const [k, item] of Object.entries(colVal)) {
+                    if (k === cleanId || (item && typeof item === 'object' && String(item.id) === cleanId)) {
+                        matchedKey = k;
+                        break;
+                    }
+                }
+            }
+            if (matchedKey) {
+                await db.ref(`${collectionPath}/${matchedKey}`).remove();
+            } else {
+                await directRef.remove();
+            }
+        }
+
+        try {
+            localStorage.removeItem(`${CACHE_PREFIX}${storeName}_${cleanId}`);
             const filterOutId = (key) => {
                 const raw = localStorage.getItem(key);
                 if (!raw) return;
                 const arr = _safeJsonParse(raw, null);
                 if (Array.isArray(arr)) {
-                    localStorage.setItem(key, JSON.stringify(arr.filter(item => item && String(item.id) !== String(id))));
+                    localStorage.setItem(key, JSON.stringify(arr.filter(item => item && String(item.id) !== cleanId)));
                 }
             };
             filterOutId(`${CACHE_PREFIX}${storeName}_all`);
