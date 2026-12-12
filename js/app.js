@@ -256,7 +256,7 @@ if (window.location.hostname === 'localhost' ||
    ============================================ */
 
 const App = (() => {
-    const LOCAL_APP_VERSION = '1.2.262';
+    const LOCAL_APP_VERSION = '1.2.263';
     window.APP_VERSION = LOCAL_APP_VERSION;
 
     let _lastResumeTime = 0; // Top-level App IIFE
@@ -369,6 +369,10 @@ const App = (() => {
 
     async function _performCleanHotReload(targetVersion) {
         if (_hotUpdateInProgress) return false;
+        if (typeof window !== 'undefined' && window.FleetUpdateReloader && typeof window.FleetUpdateReloader.canAutoReload === 'function' && !window.FleetUpdateReloader.canAutoReload()) {
+            console.warn('🛡️ [LOOP-GUARD] _performCleanHotReload omitido: ya se ejecutó 1 auto-recarga en esta sesión.');
+            return false;
+        }
         _hotUpdateInProgress = true;
         _pendingHotUpdateVersion = null;
         if (_hotUpdateDeferredWatcher) {
@@ -383,8 +387,7 @@ const App = (() => {
         await new Promise(resolve => setTimeout(resolve, 600));
 
         if (typeof window !== 'undefined' && window.FleetUpdateReloader && typeof window.FleetUpdateReloader.reload === 'function') {
-            await window.FleetUpdateReloader.reload({ timeoutMs: 2000 });
-            return true;
+            return window.FleetUpdateReloader.reload({ auto: true, unregisterSw: false, timeoutMs: 2000 });
         }
 
         try {
@@ -438,6 +441,16 @@ const App = (() => {
 
     async function checkForLiveAppUpdate(reason = 'manual') {
         if (_hotUpdateInProgress) return { updated: false, reason: 'in_progress' };
+        // En Android nativo empaquetado (localhost/file:), recargar el WebView nunca cambia el APK local:
+        // evitar cualquier recarga innecesaria contra el /version.json de Render.
+        const isBundledLocalShell = typeof window !== 'undefined' && window.location
+            && (window.location.protocol === 'file:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+        if (_isNativeAndroidEnv() && isBundledLocalShell) {
+            return { updated: false, reason: 'native_bundled_skip' };
+        }
+        if (typeof window !== 'undefined' && window.FleetUpdateReloader && typeof window.FleetUpdateReloader.canAutoReload === 'function' && !window.FleetUpdateReloader.canAutoReload()) {
+            return { updated: false, reason: 'session_loop_guard' };
+        }
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
             return { updated: false, reason: 'offline' };
         }
@@ -2012,6 +2025,10 @@ const App = (() => {
     async function _autoReloadWebForUpdate(targetMinVer) {
         if (_isNativeAndroidEnv()) return false;
         const verKey = String(targetMinVer || LOCAL_APP_VERSION).trim();
+        if (typeof window !== 'undefined' && window.FleetUpdateReloader && typeof window.FleetUpdateReloader.canAutoReload === 'function' && !window.FleetUpdateReloader.canAutoReload()) {
+            console.warn('🛡️ [LOOP-GUARD] _autoReloadWebForUpdate omitido (máx 1 auto-recarga por sesión).');
+            return false;
+        }
         try {
             if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('web_auto_reloaded_ver') === verKey) {
                 return false;
@@ -2022,15 +2039,9 @@ const App = (() => {
         } catch (_) {}
 
         console.log(`🌐 [WEB-UPDATE] Nueva versión web v${verKey} detectada. Limpiando caché y recargando automáticamente sin bloqueo de Play Store...`);
-        try {
-            if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-                const regs = await navigator.serviceWorker.getRegistrations();
-                await Promise.all(regs.map(async (r) => {
-                    try { await r.update(); } catch (_) {}
-                    try { await r.unregister(); } catch (_) {}
-                }));
-            }
-        } catch (_) {}
+        if (typeof window !== 'undefined' && window.FleetUpdateReloader && typeof window.FleetUpdateReloader.reload === 'function') {
+            return window.FleetUpdateReloader.reload({ auto: true, unregisterSw: false, timeoutMs: 2000 });
+        }
         try {
             if (typeof window !== 'undefined' && 'caches' in window) {
                 const keys = await caches.keys();
