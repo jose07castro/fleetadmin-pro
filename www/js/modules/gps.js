@@ -26,8 +26,11 @@ const GPSModule = (() => {
 
         // v125: Leaflet dependencies replaced by Google Maps global SDK
 
-        // Inicializar mapa después del render — esperar a que el DOM esté listo
-        setTimeout(() => _initMap(), 300);
+        // Inicializar mapa y panel de Seguimiento Especial después del render
+        setTimeout(() => {
+            _initMap();
+            loadSpecialMonitoringPanel();
+        }, 300);
 
         return `
             <div class="gps-admin-panel" style="animation: fadeIn 0.5s ease-out;">
@@ -60,6 +63,17 @@ const GPSModule = (() => {
                             <div style="font-size: 0.7rem; text-transform: uppercase; color: #f59e0b; font-weight: 700;">Alertas Tráfico</div>
                             <div id="traffic-count" style="font-size: 1.5rem; font-weight: 800; color: #f59e0b;">0</div>
                         </div>
+                    </div>
+                </div>
+
+                <!-- ===== SEGUIMIENTO ESPECIAL Y AVISOS DE FOTOMULTAS (WHATSAPP) ===== -->
+                <div class="settings-section" id="specialMonitoringSection" style="border: 1.5px solid rgba(245, 158, 11, 0.45); background: rgba(15, 23, 42, 0.75); margin-bottom: 20px;">
+                    <div class="settings-section-title" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; color:#fbbf24;">
+                        <span>🎯 Seguimiento Especial de Choferes y Fotomultas (WhatsApp)</span>
+                        <button class="btn btn-secondary" style="padding:6px 12px; font-size:12px;" onclick="GPSModule.loadSpecialMonitoringPanel()">🔄 Actualizar</button>
+                    </div>
+                    <div id="specialMonitoringContainer" style="padding: 10px 4px; font-size: 13px; color: var(--text-secondary);">
+                        ⏳ Cargando configuración de fotomultas y seguimiento especial...
                     </div>
                 </div>
 
@@ -148,6 +162,37 @@ const GPSModule = (() => {
     let _mapStyle = localStorage.getItem('gpsMapStyle') || 'dark';
     let markers = {};
     let userMarker = null;
+    let _specialMonitoringMap = {};
+    let _specialMonitoringRef = null;
+    let _smFleetDriversCache = [];
+
+    function _getSmApiOrigin() {
+        try {
+            if (typeof window !== 'undefined' && window.location) {
+                if (window.location.protocol === 'file:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+                    return 'https://fleetadmin-web-nueva.onrender.com';
+                }
+                return window.location.origin;
+            }
+        } catch (_) {}
+        return 'https://fleetadmin-web-nueva.onrender.com';
+    }
+
+    function _isDriverUnderSpecialMonitoring(canonicalKey, driverName) {
+        const cleanId = String(canonicalKey || '').trim();
+        const normName = String(driverName || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+        for (const [k, cfg] of Object.entries(_specialMonitoringMap || {})) {
+            if (!cfg || cfg.enabled !== true) continue;
+            if (cleanId && (k === cleanId || cfg.driverId === cleanId || (Array.isArray(cfg.altIds) && cfg.altIds.includes(cleanId)))) {
+                return cfg;
+            }
+            const cfgNorm = String(cfg.driverName || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+            if (normName && cfgNorm && (normName === cfgNorm || normName.includes(cfgNorm) || cfgNorm.includes(normName))) {
+                return cfg;
+            }
+        }
+        return null;
+    }
     let _ownPositionRef = null;
     let _hasReceivedFirebasePosition = false;
     let _fleetDriversRef = null;
@@ -755,6 +800,15 @@ const GPSModule = (() => {
         }, (err) => {
             console.error('[GPS] Error escuchando driver_positions:', err);
         });
+
+        if (_specialMonitoringRef) _specialMonitoringRef.off();
+        _specialMonitoringRef = firebase.database().ref('app_config/special_monitoring/drivers');
+        _specialMonitoringRef.on('value', (snap) => {
+            _specialMonitoringMap = snap.val() || {};
+            if (_lastPositionsSnapshot) {
+                _updateFleetDriverMarkers(_lastPositionsSnapshot, fleetId);
+            }
+        });
     }
 
     function _quickDistanceMetersGPS(lat1, lng1, lat2, lng2) {
@@ -988,6 +1042,7 @@ const GPSModule = (() => {
             const latlng = new google.maps.LatLng(lat, lng);
             const heading = data.heading || 0;
             const speed = isIrregular ? 0 : (parseFloat(data.speed) || 0);
+            const specialWatchCfg = isOwnerView ? _isDriverUnderSpecialMonitoring(canonicalKey, driverName) : null;
             const speedText = isIrregular
                 ? '🚨 DESC. IRREGULAR'
                 : (isInRealShift
@@ -997,19 +1052,19 @@ const GPSModule = (() => {
             const hours = new Date().getHours();
             const isNight = hours >= 19 || hours < 7;
             const safeKey = canonicalKey.replace(/[^a-zA-Z0-9]/g, '_').substring(0, 16);
-            const borderCol = isIrregular ? 'rgba(239, 68, 68, 0.95)' : (isInRealShift ? 'rgba(16, 185, 129, 0.85)' : 'rgba(56, 189, 248, 0.85)');
-            const bgCol = isIrregular ? 'rgba(153, 27, 27, 0.96)' : 'rgba(15, 23, 42, 0.92)';
-            const dotCol = isIrregular ? '#ef4444' : (isInRealShift ? '#10b981' : '#38bdf8');
-            const subCol = isIrregular ? '#fecaca' : (isInRealShift ? '#6ee7b7' : '#7dd3fc');
-            const carStopA = isIrregular ? '#991b1b' : (isInRealShift ? '#047857' : '#0369a1');
-            const carStopB = isIrregular ? '#ef4444' : (isInRealShift ? '#10b981' : '#38bdf8');
+            const borderCol = isIrregular ? 'rgba(239, 68, 68, 0.95)' : (specialWatchCfg ? 'rgba(250, 204, 21, 0.98)' : (isInRealShift ? 'rgba(16, 185, 129, 0.85)' : 'rgba(56, 189, 248, 0.85)'));
+            const bgCol = isIrregular ? 'rgba(153, 27, 27, 0.96)' : (specialWatchCfg ? 'rgba(120, 53, 15, 0.96)' : 'rgba(15, 23, 42, 0.92)');
+            const dotCol = isIrregular ? '#ef4444' : (specialWatchCfg ? '#facc15' : (isInRealShift ? '#10b981' : '#38bdf8'));
+            const subCol = isIrregular ? '#fecaca' : (specialWatchCfg ? '#fde68a' : (isInRealShift ? '#6ee7b7' : '#7dd3fc'));
+            const carStopA = isIrregular ? '#991b1b' : (specialWatchCfg ? '#b45309' : (isInRealShift ? '#047857' : '#0369a1'));
+            const carStopB = isIrregular ? '#ef4444' : (specialWatchCfg ? '#f59e0b' : (isInRealShift ? '#10b981' : '#38bdf8'));
 
             const html = `
                 <div style="position: relative; width: 22px; height: 40px; box-sizing: border-box; cursor: pointer;">
                     <!-- Etiqueta Flotante con Nombre y Velocidad -->
                     <div class="gps-fleet-label" style="position: absolute; top: -28px; left: 50%; transform: translateX(-50%); background: ${bgCol}; border: 1.5px solid ${borderCol}; border-radius: 12px; padding: 2px 7px; color: #ffffff; font-size: 10px; font-weight: 700; white-space: nowrap; box-shadow: 0 4px 10px rgba(0,0,0,0.5); pointer-events: none; display: flex; align-items: center; gap: 4px; backdrop-filter: blur(4px); z-index: 20; transition: transform 0.25s ease-out;">
                         <span style="display:inline-block; width:6px; height:6px; border-radius:50%; background:${dotCol}; box-shadow: 0 0 6px ${dotCol};"></span>
-                        <span>${firstName}</span>
+                        <span>${specialWatchCfg ? '🎯 ' : ''}${firstName}</span>
                         <span style="color:${subCol}; font-size:9px; font-weight:700;">${speedText}</span>
                     </div>
                     <!-- Vehículo Rotativo -->
@@ -1057,9 +1112,10 @@ const GPSModule = (() => {
             const popupHtml = `
                 <div style="padding: 10px 14px; font-family: system-ui, -apple-system, sans-serif; min-width: 190px; color: #1e293b;">
                     <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 6px;">
-                        <span style="font-size: 1.4rem;">🚗</span>
+                        <span style="font-size: 1.4rem;">${specialWatchCfg ? '🎯' : '🚗'}</span>
                         <div>
                             <div style="font-weight: 800; font-size: 14px; color: #0f172a;">${driverName || 'Compañero'}</div>
+                            ${specialWatchCfg ? `<div style="font-size: 10px; color: #b45309; background: #fef3c7; display: inline-block; padding: 1px 6px; border-radius: 999px; font-weight: 800; margin-bottom: 2px;">🎯 SEGUIMIENTO ESPECIAL (Máx ${specialWatchCfg.maxGeneralSpeedKmh || 90} km/h)</div>` : ''}
                             <div style="font-size: 11px; color: ${isInRealShift ? '#059669' : '#0284c7'}; font-weight: 700;">${isInRealShift ? '🟢 En Turno Activo' : '🛡️ Modo Copiloto (Sin turno iniciado)'}</div>
                         </div>
                     </div>
@@ -1534,6 +1590,7 @@ const GPSModule = (() => {
         if (_fleetShiftsRef) { try { _fleetShiftsRef.off(); } catch (_) {} _fleetShiftsRef = null; }
         if (_gpsGlobalAlertsRef) { try { _gpsGlobalAlertsRef.off('value'); } catch (_) {} _gpsGlobalAlertsRef = null; }
         if (_gpsFleetAlertsRef) { try { _gpsFleetAlertsRef.off('value'); } catch (_) {} _gpsFleetAlertsRef = null; }
+        if (_specialMonitoringRef) { try { _specialMonitoringRef.off(); } catch (_) {} _specialMonitoringRef = null; }
         _activeShiftDrivers = new Set();
         _activeShiftIds = new Set();
         _hasActiveShiftsLoaded = false;
@@ -1559,8 +1616,275 @@ const GPSModule = (() => {
         map = null;
     }
 
+    async function loadSpecialMonitoringPanel() {
+        const container = document.getElementById('specialMonitoringContainer');
+        if (!container) return;
+        try {
+            const fleetId = (typeof Auth !== 'undefined' && Auth.getFleetId) ? (Auth.getFleetId() || '-OnPd8HaV1VZWBnYQQX7') : '-OnPd8HaV1VZWBnYQQX7';
+            const res = await fetch(`${_getSmApiOrigin()}/api/admin/special-monitoring?fleetId=${encodeURIComponent(fleetId)}&t=${Date.now()}`, { cache: 'no-store' });
+            const data = await res.json();
+            if (!data || !data.ok) throw new Error(data?.error || 'Error cargando datos');
+
+            _specialMonitoringMap = data.drivers || {};
+            _smFleetDriversCache = data.fleetDrivers || [];
+            const settings = data.settings || { sendToTrabajoGroup: true, sendToAdminDirect: true, adminPhone: '5493415707731' };
+            const monitoredEntries = Object.values(_specialMonitoringMap);
+
+            const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+            const fmtTime = (ts) => {
+                if (!ts) return '-';
+                try {
+                    return new Date(ts).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+                } catch (_) { return new Date(ts).toLocaleString(); }
+            };
+
+            const driverOptions = _smFleetDriversCache.map(d =>
+                `<option value="${esc(d.driverId)}" data-name="${esc(d.driverName)}">${esc(d.driverName)}${d.inShift ? ' (🟢 En Turno)' : ''}</option>`
+            ).join('');
+
+            const cardsHtml = monitoredEntries.length === 0
+                ? `<div style="padding:10px; color:#94a3b8;">Ningún chofer en seguimiento especial todavía.</div>`
+                : monitoredEntries.map(cfg => {
+                    const livePos = _smFleetDriversCache.find(d => d.driverId === cfg.driverId || (Array.isArray(cfg.altIds) && cfg.altIds.includes(d.driverId)));
+                    const isActive = cfg.enabled === true;
+                    const safeId = esc(cfg.driverId);
+                    return `
+                        <div style="border:1px solid ${isActive ? 'rgba(250,204,21,0.55)' : 'rgba(148,163,184,0.25)'}; background:rgba(30,41,59,0.75); border-radius:14px; padding:12px; margin-bottom:10px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                                <div>
+                                    <span style="font-size:15px; font-weight:800; color:#f8fafc;">🎯 ${esc(cfg.driverName)}</span>
+                                    <span style="margin-left:6px; font-size:11px; font-weight:700; padding:2px 8px; border-radius:999px; background:${isActive ? 'rgba(34,197,94,0.2)' : 'rgba(148,163,184,0.2)'}; color:${isActive ? '#86efac' : '#cbd5e1'};">
+                                        ${isActive ? 'VIGILANCIA ACTIVA' : 'PAUSADO'}
+                                    </span>
+                                    ${livePos && livePos.inShift ? `<span style="margin-left:6px; font-size:11px; color:#38bdf8; font-weight:700;">🚗 En turno (${livePos.lastSpeed} km/h)</span>` : ''}
+                                </div>
+                                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                    ${livePos && livePos.lastLat && livePos.lastLng ? `<button class="btn btn-secondary" style="padding:5px 10px; font-size:12px;" onclick="GPSModule.focusMonitoredDriver(${livePos.lastLat}, ${livePos.lastLng})">📍 Ver en Mapa</button>` : ''}
+                                    <button class="btn ${isActive ? 'btn-danger' : 'btn-primary'}" style="padding:5px 10px; font-size:12px;" onclick="GPSModule.toggleSpecialMonitoringDriver('${safeId}', ${!isActive})">${isActive ? '⏸️ Pausar' : '▶️ Activar'}</button>
+                                </div>
+                            </div>
+                            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap:8px; margin-bottom:10px;">
+                                <label style="font-size:12px; color:#cbd5e1;">
+                                    ⚡ Máx. velocidad general (km/h)
+                                    <input type="number" min="40" max="180" id="smMaxSpeed_${safeId}" class="form-input" value="${cfg.maxGeneralSpeedKmh || 90}" style="margin-top:4px; padding:6px 8px;">
+                                </label>
+                                <label style="font-size:12px; color:#cbd5e1;">
+                                    📵 Alerta corte GPS (min)
+                                    <input type="number" min="1" max="30" id="smGpsDrop_${safeId}" class="form-input" value="${cfg.alertGpsDropMinutes || 3}" style="margin-top:4px; padding:6px 8px;">
+                                </label>
+                            </div>
+                            <div style="display:flex; flex-wrap:wrap; gap:12px; font-size:12px; color:#e2e8f0; margin-bottom:10px;">
+                                <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                                    <input type="checkbox" id="smEveryRadar_${safeId}" ${cfg.alertEveryRadarPass ? 'checked' : ''}>
+                                    Avisar cada pasada por fotomulta (incluso en regla)
+                                </label>
+                                <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                                    <input type="checkbox" id="smAdminWa_${safeId}" ${cfg.notifyAdminDirect !== false ? 'checked' : ''}>
+                                    WhatsApp directo Admin
+                                </label>
+                                <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                                    <input type="checkbox" id="smGroupWa_${safeId}" ${cfg.notifyTrabajoGroup !== false ? 'checked' : ''}>
+                                    Grupo "Trabajo"
+                                </label>
+                            </div>
+                            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                                <button class="btn btn-primary" style="padding:6px 12px; font-size:12px;" onclick="GPSModule.saveSpecialMonitoringDriver('${safeId}')">💾 Guardar reglas</button>
+                                <button class="btn btn-warning" style="padding:6px 12px; font-size:12px;" onclick="GPSModule.testSpecialMonitoringWhatsApp('${safeId}', '${esc(cfg.driverName)}')">🧪 Probar aviso WhatsApp</button>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+
+            const combinedEvents = [
+                ...(data.recentLogs || []).map(l => ({ ...l, _kind: 'special' })),
+                ...(data.recentInfractions || []).slice(0, 12).map(inf => ({
+                    timestamp: inf.timestamp,
+                    type: 'radar_infraction',
+                    driverName: inf.driverName,
+                    vehicleName: inf.vehicleName,
+                    speed: Math.round(Number(inf.speed) || 0),
+                    limit: inf.speedLimit,
+                    locationText: inf.radarName || inf.radarAddress || 'Fotomulta',
+                    mapsUrl: (inf.lat && inf.lng) ? `https://www.google.com/maps?q=${inf.lat},${inf.lng}` : '',
+                    sentWhatsApp: inf.sentWhatsApp === true
+                }))
+            ].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)).slice(0, 15);
+
+            const eventsHtml = combinedEvents.length === 0
+                ? `<div style="color:#94a3b8; font-size:12px; padding:6px;">Sin eventos registrados todavía.</div>`
+                : combinedEvents.map(ev => {
+                    const badge = ev.type === 'gps_drop' ? '📵 GPS' : (ev.type === 'general_overspeed' ? '⚡ Vel.' : (ev.type === 'radar_pass' ? '📷 Pasada' : '🚨 Fotomulta'));
+                    return `
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:7px 8px; border-bottom:1px solid rgba(148,163,184,0.15); font-size:12px; flex-wrap:wrap;">
+                            <div>
+                                <strong style="color:#f8fafc;">${badge} · ${esc(ev.driverName)}</strong>
+                                <span style="color:#cbd5e1;"> (${esc(ev.locationText)})</span>
+                                <div style="font-size:11px; color:#94a3b8;">${fmtTime(ev.timestamp)} · ${ev.speed} km/h${ev.limit ? ` / Máx ${ev.limit}` : ''} · ${esc(ev.vehicleName || '')}</div>
+                            </div>
+                            <div style="display:flex; align-items:center; gap:6px;">
+                                <span style="font-size:11px; font-weight:700; color:${ev.sentWhatsApp ? '#86efac' : '#fca5a5'};">${ev.sentWhatsApp ? '✅ WA OK' : '❌ Sin WA'}</span>
+                                ${ev.mapsUrl ? `<a href="${esc(ev.mapsUrl)}" target="_blank" rel="noopener" style="color:#38bdf8; text-decoration:underline; font-size:11px;">Mapa</a>` : ''}
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+
+            container.innerHTML = `
+                <div style="background:rgba(30,41,59,0.55); border:1px solid rgba(56,189,248,0.28); border-radius:12px; padding:10px 12px; margin-bottom:12px;">
+                    <div style="font-weight:700; color:#7dd3fc; margin-bottom:8px; font-size:12.5px;">📲 Destinos de Avisos de Fotomultas (Toda la Flota)</div>
+                    <div style="display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-bottom:8px; font-size:12.5px; color:#e2e8f0;">
+                        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                            <input type="checkbox" id="smGlobalAdminDirect" ${settings.sendToAdminDirect !== false ? 'checked' : ''}>
+                            Enviar directo a WhatsApp Admin
+                        </label>
+                        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                            <input type="checkbox" id="smGlobalTrabajoGroup" ${settings.sendToTrabajoGroup !== false ? 'checked' : ''}>
+                            Enviar al Grupo "Trabajo"
+                        </label>
+                        <input type="text" id="smGlobalAdminPhone" class="form-input" value="${esc(settings.adminPhone || '5493415707731')}" placeholder="549341..." style="width:155px; padding:5px 8px; font-size:12px;">
+                        <button class="btn btn-primary" style="padding:6px 12px; font-size:12px;" onclick="GPSModule.saveGlobalInfractionSettings()">💾 Guardar Destinos</button>
+                    </div>
+                </div>
+
+                <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; align-items:center;">
+                    <select id="smAddDriverSelect" class="form-select" style="flex:1; min-width:180px;">
+                        <option value="">➕ Agregar otro chofer a Seguimiento Especial...</option>
+                        ${driverOptions}
+                    </select>
+                    <button class="btn btn-warning" style="padding:8px 14px; font-size:12.5px; font-weight:700;" onclick="GPSModule.addDriverToSpecialMonitoring()">🎯 Activar Seguimiento</button>
+                </div>
+
+                ${cardsHtml}
+
+                <div style="margin-top:12px;">
+                    <div style="font-weight:700; color:#fde047; font-size:12.5px; margin-bottom:6px;">📋 Últimas Fotomultas y Eventos de Seguimiento</div>
+                    <div style="max-height:260px; overflow-y:auto; background:rgba(15,23,42,0.65); border-radius:10px; border:1px solid rgba(148,163,184,0.2);">
+                        ${eventsHtml}
+                    </div>
+                </div>
+            `;
+        } catch (err) {
+            container.innerHTML = `<div style="color:#fca5a5;">⚠️ No se pudo cargar Seguimiento Especial: ${err.message}</div>`;
+        }
+    }
+
+    function focusMonitoredDriver(lat, lng) {
+        if (map && typeof google !== 'undefined' && google.maps) {
+            map.panTo(new google.maps.LatLng(Number(lat), Number(lng)));
+            map.setZoom(16);
+            const mapEl = document.getElementById('live-map');
+            if (mapEl && typeof mapEl.scrollIntoView === 'function') {
+                mapEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+        }
+    }
+
+    async function addDriverToSpecialMonitoring() {
+        const sel = document.getElementById('smAddDriverSelect');
+        if (!sel || !sel.value) {
+            if (typeof Components !== 'undefined') Components.showToast('Seleccioná un chofer primero', 'warning');
+            return;
+        }
+        const driverId = sel.value;
+        const opt = sel.options[sel.selectedIndex];
+        const driverName = opt ? (opt.getAttribute('data-name') || opt.textContent) : 'Chofer';
+        const match = _smFleetDriversCache.find(d => d.driverId === driverId);
+        await _saveSmDriverPayload({
+            driverId,
+            altIds: match?.altIds || [],
+            driverName,
+            enabled: true,
+            maxGeneralSpeedKmh: 90,
+            alertGpsDropMinutes: 3,
+            alertEveryRadarPass: false,
+            notifyAdminDirect: true,
+            notifyTrabajoGroup: true
+        });
+    }
+
+    async function toggleSpecialMonitoringDriver(driverId, enabled) {
+        const existing = _specialMonitoringMap[driverId] || { driverId };
+        await _saveSmDriverPayload({ ...existing, driverId, enabled: Boolean(enabled) });
+    }
+
+    async function saveSpecialMonitoringDriver(driverId) {
+        const existing = _specialMonitoringMap[driverId] || { driverId };
+        const maxSpeed = Number(document.getElementById(`smMaxSpeed_${driverId}`)?.value || 90);
+        const gpsDrop = Number(document.getElementById(`smGpsDrop_${driverId}`)?.value || 3);
+        const everyRadar = Boolean(document.getElementById(`smEveryRadar_${driverId}`)?.checked);
+        const adminWa = Boolean(document.getElementById(`smAdminWa_${driverId}`)?.checked);
+        const groupWa = Boolean(document.getElementById(`smGroupWa_${driverId}`)?.checked);
+        await _saveSmDriverPayload({
+            ...existing,
+            driverId,
+            maxGeneralSpeedKmh: maxSpeed,
+            alertGpsDropMinutes: gpsDrop,
+            alertEveryRadarPass: everyRadar,
+            notifyAdminDirect: adminWa,
+            notifyTrabajoGroup: groupWa
+        });
+    }
+
+    async function _saveSmDriverPayload(payload) {
+        try {
+            const res = await fetch(`${_getSmApiOrigin()}/api/admin/special-monitoring/driver`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            const json = await res.json();
+            if (!json.ok) throw new Error(json.error || 'Error guardando');
+            if (typeof Components !== 'undefined') Components.showToast(`🎯 Seguimiento actualizado para ${json.driver.driverName}`, 'success');
+            await loadSpecialMonitoringPanel();
+        } catch (err) {
+            if (typeof Components !== 'undefined') Components.showToast(`❌ Error: ${err.message}`, 'danger');
+        }
+    }
+
+    async function saveGlobalInfractionSettings() {
+        try {
+            const payload = {
+                sendToAdminDirect: Boolean(document.getElementById('smGlobalAdminDirect')?.checked),
+                sendToTrabajoGroup: Boolean(document.getElementById('smGlobalTrabajoGroup')?.checked),
+                adminPhone: String(document.getElementById('smGlobalAdminPhone')?.value || '5493415707731').trim()
+            };
+            const res = await fetch(`${_getSmApiOrigin()}/api/admin/special-monitoring/settings`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            const json = await res.json();
+            if (!json.ok) throw new Error(json.error || 'Error guardando destinos');
+            if (typeof Components !== 'undefined') Components.showToast('✅ Destinos de avisos de fotomulta guardados', 'success');
+            await loadSpecialMonitoringPanel();
+        } catch (err) {
+            if (typeof Components !== 'undefined') Components.showToast(`❌ Error: ${err.message}`, 'danger');
+        }
+    }
+
+    async function testSpecialMonitoringWhatsApp(driverId, driverName) {
+        try {
+            if (typeof Components !== 'undefined') Components.showToast(`📤 Enviando aviso de prueba para ${driverName}...`, 'info');
+            const res = await fetch(`${_getSmApiOrigin()}/api/admin/special-monitoring/test`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ driverId, driverName, isSpecialMonitoring: true, speed: 62 })
+            });
+            const json = await res.json();
+            if (json.ok) {
+                if (typeof Components !== 'undefined') Components.showToast(`✅ Aviso WhatsApp de prueba enviado para ${driverName}`, 'success');
+            } else {
+                if (typeof Components !== 'undefined') Components.showToast(`⚠️ Falló envío WhatsApp: ${json.error || 'bot desconectado'}`, 'warning');
+            }
+        } catch (err) {
+            if (typeof Components !== 'undefined') Components.showToast(`❌ Error: ${err.message}`, 'danger');
+        }
+    }
+
     return {
         render, saveToken, simulateGPS, toggleMapStyle, playAudio, cleanup,
+        loadSpecialMonitoringPanel, focusMonitoredDriver, addDriverToSpecialMonitoring,
+        toggleSpecialMonitoringDriver, saveSpecialMonitoringDriver, saveGlobalInfractionSettings, testSpecialMonitoringWhatsApp,
         _debug: {
             updateFleetDriverMarkers: _updateFleetDriverMarkers,
             setTestMap: (m) => { map = m; },

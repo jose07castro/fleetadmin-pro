@@ -5056,9 +5056,9 @@ const CopilotModule = (() => {
             if (cameraBehindByAngle || recedingAfterClosePass || recedingGeneral) {
                 console.log(`📍 [COPILOTO] Auto-cierre al cruzar/alejarse de ${camera.name}: dist=${Math.round(distanciaActual)}m, min=${Math.round(state.distanciaAnterior)}m, ang=${angleToCamera !== null ? Math.round(angleToCamera) : 'n/a'}°`);
 
-                if ((state.maxSpeedRecorded || 0) > speedLimit && state.distanciaAnterior <= 45) {
+                if (Math.round(state.maxSpeedRecorded || 0) > speedLimit && state.distanciaAnterior <= 45) {
                     console.warn(`🚨 [COPILOTO] Infracción registrada en ${camera.name}: ${state.maxSpeedRecorded} km/h (máx ${speedLimit})`);
-                    _reportSpeedInfractionToServer(camera, state.maxSpeedRecorded);
+                    _reportSpeedInfractionToServer(camera, state.maxSpeedRecorded, currentLat, currentLng);
                 }
 
                 _passedCooldownMap[rId] = {
@@ -5444,15 +5444,19 @@ const CopilotModule = (() => {
     /**
      * Notifica al servidor cuando el vehículo pasa por una cámara superando la velocidad máxima
      */
-    function _reportSpeedInfractionToServer(radar, speed) {
+    function _reportSpeedInfractionToServer(radar, speed, lat = null, lng = null) {
         try {
             const userId = (typeof Auth !== 'undefined') ? (Auth.getUserId() || Auth.getUserName()) : null;
             const userName = (typeof Auth !== 'undefined') ? Auth.getUserName() : null;
             if (!userId) return;
 
-            const serverUrl = (typeof window !== 'undefined' && window.location && window.location.origin && !window.location.origin.includes('file://'))
-                ? window.location.origin
-                : 'https://fleetadmin-web-nueva.onrender.com';
+            const isLocalOrFile = (typeof window === 'undefined' || !window.location ||
+                window.location.protocol === 'file:' ||
+                window.location.hostname === 'localhost' ||
+                window.location.hostname === '127.0.0.1');
+            const serverUrl = isLocalOrFile
+                ? 'https://fleetadmin-web-nueva.onrender.com'
+                : window.location.origin;
 
             fetch(`${serverUrl}/api/driver/speed-infraction`, {
                 method: 'POST',
@@ -5465,6 +5469,8 @@ const CopilotModule = (() => {
                     radarAddress: radar.address,
                     radarLimit: radar.maxSpeed ?? radar.limit,
                     speed: speed,
+                    lat: lat ?? radar.lat ?? null,
+                    lng: lng ?? radar.lng ?? null,
                     timestamp: Date.now()
                 })
             }).then(r => r.json()).then(res => {

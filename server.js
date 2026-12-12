@@ -2705,7 +2705,7 @@ app.post('/api/bot/flush', (req, res) => {
 // ============================================
 app.post('/api/driver/speed-infraction', async (req, res) => {
     try {
-        const { driver_id, driverName, radarId, radarName, radarAddress, radarLimit, speed } = req.body;
+        const { driver_id, driverName, radarId, radarName, radarAddress, radarLimit, speed, lat, lng } = req.body;
         if (!driver_id) {
             return res.status(400).json({ ok: false, error: 'driver_id is required' });
         }
@@ -2719,11 +2719,15 @@ app.post('/api/driver/speed-infraction', async (req, res) => {
             radar = allRadars.find(r => r.name.toLowerCase() === radarName.toLowerCase());
         }
         if (!radar) {
+            const parsedLim = Number(radarLimit) || 40;
             radar = {
                 id: radarId || 'radar_custom',
                 name: radarName || 'Fotomulta',
                 address: radarAddress || radarName || 'Rosario',
-                limit: radarLimit || 40
+                limit: parsedLim,
+                maxSpeed: parsedLim,
+                lat: lat ?? null,
+                lng: lng ?? null
             };
         }
 
@@ -2732,7 +2736,9 @@ app.post('/api/driver/speed-infraction', async (req, res) => {
             driverName: driverName,
             radar: radar,
             speed: parseFloat(speed) || 0,
-            source: 'client_copilot'
+            source: 'client_copilot',
+            lat: lat ?? radar.lat ?? null,
+            lng: lng ?? radar.lng ?? null
         });
 
         res.json(result);
@@ -2742,17 +2748,141 @@ app.post('/api/driver/speed-infraction', async (req, res) => {
     }
 });
 
-// Endpoint de prueba manual para enviar reporte de fotomulta al grupo Trabajo
+// Endpoint de prueba manual para enviar reporte de fotomulta por WhatsApp
 app.post('/api/bot/test-speed-infraction', async (req, res) => {
     try {
-        const { driverName, vehicleName, radarIndex, speed } = req.body;
+        const { driverName, vehicleName, radarIndex, speed, isSpecialMonitoring, sendToTrabajoGroup, sendToAdminDirect } = req.body || {};
         const result = await SpeedInfractions.testInfraction(
-            driverName || 'Pablo',
-            vehicleName || 'Chevrolet Cobalt LT (01)',
-            radarIndex !== undefined ? parseInt(radarIndex) : 0,
-            speed !== undefined ? parseFloat(speed) : 58
+            driverName || 'Nicolas',
+            vehicleName || 'Chevrolet Prisma LTZ (03) — AB301IT',
+            radarIndex !== undefined ? parseInt(radarIndex, 10) : 0,
+            speed !== undefined ? parseFloat(speed) : 58,
+            {
+                isSpecialMonitoring,
+                sendToTrabajoGroup,
+                sendToAdminDirect
+            }
         );
-        res.json({ ok: true, result });
+        res.json({ ok: result?.success === true, result });
+    } catch (e) {
+        res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+// ============================================
+// Seguimiento Especial de Choferes y Destinos de Fotomultas (Web + Android)
+// ============================================
+app.get('/api/admin/special-monitoring', async (req, res) => {
+    try {
+        const fleetId = String(req.query.fleetId || '-OnPd8HaV1VZWBnYQQX7').trim();
+        const db = (typeof WhatsappBot !== 'undefined' && typeof WhatsappBot.getDb === 'function') ? WhatsappBot.getDb() : null;
+        let drivers = SpeedInfractions.getSpecialMonitoringDrivers();
+        let settings = SpeedInfractions.getInfractionAlertSettings();
+        let recentInfractions = [];
+        let recentLogs = [];
+        let fleetDrivers = [];
+
+        if (db) {
+            const [infSnap, logSnap, usersSnap, posSnap, smSnap, cfgSnap] = await Promise.all([
+                db.ref('speed_infractions').limitToLast(30).once('value').catch(() => null),
+                db.ref(`fleets/${fleetId}/special_monitoring_logs`).limitToLast(40).once('value').catch(() => null),
+                db.ref(`fleets/${fleetId}/users`).once('value').catch(() => null),
+                db.ref('driver_positions').once('value').catch(() => null),
+                db.ref('app_config/special_monitoring/drivers').once('value').catch(() => null),
+                db.ref('app_config/infraction_alerts').once('value').catch(() => null)
+            ]);
+            if (smSnap && smSnap.val()) drivers = smSnap.val();
+            if (cfgSnap && cfgSnap.val()) settings = cfgSnap.val();
+
+            const infObj = (infSnap && infSnap.val()) || {};
+            recentInfractions = Object.entries(infObj)
+                .map(([id, v]) => ({ id, ...v }))
+                .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+                .slice(0, 25);
+
+            const logObj = (logSnap && logSnap.val()) || {};
+            recentLogs = Object.entries(logObj)
+                .map(([id, v]) => ({ id, ...v }))
+                .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+                .slice(0, 35);
+
+            const usersObj = (usersSnap && usersSnap.val()) || {};
+            const posObj = (posSnap && posSnap.val()) || {};
+            const seen = new Set();
+            for (const [uid, u] of Object.entries(usersObj)) {
+                if (!u || !u.name) continue;
+                const role = String(u.role || 'driver').toLowerCase();
+                if (role !== 'driver' && role !== 'conductor' && !u.esChofer) continue;
+                const canonicalId = String(u.globalId || u.id || uid);
+                if (seen.has(canonicalId)) continue;
+                seen.add(canonicalId);
+                const pos = posObj[canonicalId] || posObj[uid] || null;
+                fleetDrivers.push({
+                    driverId: canonicalId,
+                    altIds: uid !== canonicalId ? [uid] : [],
+                    driverName: String(u.name).trim(),
+                    inShift: Boolean(pos && pos.shift_status === 'IN_PROGRESS'),
+                    lastSpeed: pos ? Math.round(Number(pos.speed) || 0) : 0,
+                    lastLat: pos ? pos.lat : null,
+                    lastLng: pos ? pos.lng : null,
+                    status: pos ? pos.status : 'offline'
+                });
+            }
+            fleetDrivers.sort((a, b) => Number(b.inShift) - Number(a.inShift) || a.driverName.localeCompare(b.driverName));
+        }
+
+        return _sendNoCacheJson(res, {
+            ok: true,
+            drivers,
+            settings,
+            fleetDrivers,
+            recentInfractions,
+            recentLogs,
+            trabajoGroupJid: SpeedInfractions.getTrabajoGroupJid()
+        });
+    } catch (e) {
+        console.error('❌ Error en GET /api/admin/special-monitoring:', e.message);
+        res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+app.post('/api/admin/special-monitoring/driver', async (req, res) => {
+    try {
+        const body = req.body || {};
+        if (!body.driverId) {
+            return res.status(400).json({ ok: false, error: 'driverId requerido' });
+        }
+        const saved = await SpeedInfractions.upsertSpecialMonitoringDriver(body);
+        return _sendNoCacheJson(res, { ok: true, driver: saved });
+    } catch (e) {
+        console.error('❌ Error en POST /api/admin/special-monitoring/driver:', e.message);
+        res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+app.post('/api/admin/special-monitoring/settings', async (req, res) => {
+    try {
+        const saved = await SpeedInfractions.updateInfractionAlertSettings(req.body || {});
+        return _sendNoCacheJson(res, { ok: true, settings: saved });
+    } catch (e) {
+        console.error('❌ Error en POST /api/admin/special-monitoring/settings:', e.message);
+        res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+app.post('/api/admin/special-monitoring/test', async (req, res) => {
+    try {
+        const body = req.body || {};
+        const driverName = body.driverName || 'Nicolas';
+        const vehicleName = body.vehicleName || 'Chevrolet Prisma LTZ (03) — AB301IT';
+        const speed = body.speed !== undefined ? parseFloat(body.speed) : 58;
+        const result = await SpeedInfractions.testInfraction(driverName, vehicleName, 0, speed, {
+            driverId: body.driverId || '-P7Omnl_nY28vZ2Lu15y',
+            isSpecialMonitoring: body.isSpecialMonitoring !== false,
+            sendToTrabajoGroup: body.sendToTrabajoGroup,
+            sendToAdminDirect: body.sendToAdminDirect
+        });
+        return _sendNoCacheJson(res, { ok: result?.success === true, result });
     } catch (e) {
         res.status(500).json({ ok: false, error: e.message });
     }
@@ -4335,7 +4465,7 @@ app.post('/api/driver/location', async (req, res) => {
         await db.ref(`driver_positions/${driver_id}`).update(updateData);
         res.json({ ok: true, lat: finalLat, lng: finalLng, corrected, shiftClosedRemotely });
 
-        // Verificación en segundo plano de posibles infracciones de fotomulta
+        // Verificación en segundo plano de posibles infracciones de fotomulta y Seguimiento Especial
         if (SpeedInfractions && typeof SpeedInfractions.checkPosition === 'function') {
             SpeedInfractions.checkPosition({
                 driverId: driver_id,
@@ -4344,7 +4474,8 @@ app.post('/api/driver/location', async (req, res) => {
                 lng: finalLng,
                 speed: updateData.speed,
                 heading: updateData.heading,
-                source: updateData._source
+                source: updateData._source,
+                timestamp: eventTime
             }).catch(se => console.warn('⚠️ [SPEED-CHECK] Error:', se.message));
         }
     } catch (e) {
@@ -6124,11 +6255,12 @@ app.listen(PORT, '0.0.0.0', () => {
             SpeedInfractions.init(db, WhatsappBot);
 
             if (db) {
-                db.ref('driver_positions').on('child_changed', (snap) => {
+                const handleDriverPositionSnap = (snap) => {
                     try {
                         const driverId = snap.key;
                         const pos = snap.val();
                         if (pos && pos.status === 'active' && pos.lat && pos.lng) {
+                            const posTs = Number(pos.last_heartbeat) || (pos.updated_at ? new Date(pos.updated_at).getTime() : Date.now());
                             SpeedInfractions.checkPosition({
                                 driverId: driverId,
                                 driverName: pos.driverName,
@@ -6136,13 +6268,16 @@ app.listen(PORT, '0.0.0.0', () => {
                                 lng: pos.lng,
                                 speed: pos.speed,
                                 heading: pos.heading,
-                                source: pos._source || 'firebase_live'
+                                source: pos._source || 'firebase_live',
+                                timestamp: posTs
                             });
                         }
                     } catch (err) {
                         console.error('❌ Error procesando posición en listener de fotomultas:', err.message);
                     }
-                });
+                };
+                db.ref('driver_positions').on('child_changed', handleDriverPositionSnap);
+                db.ref('driver_positions').on('child_added', handleDriverPositionSnap);
                 console.log('📡 [SPEED-INFRACTIONS] Listener en tiempo real de driver_positions activado ✅');
                 startSpanishKmOdometerGuard(db);
                 syncAutoVersionControlOnBoot(db);

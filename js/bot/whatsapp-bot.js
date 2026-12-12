@@ -5591,8 +5591,9 @@ Si no hay movimientos financieros detectados, respondé: []`;
         throw lastErr || new Error('No se pudo enviar el mensaje a ningún candidato JID');
     }
 
-    async function sendTextMessage(targetPhone, messageText) {
-        if (String(targetPhone).endsWith('@g.us') && _isGroupDeleted(targetPhone)) {
+    async function sendTextMessage(targetPhone, messageText, options = {}) {
+        const allowSystemGroup = Boolean(options && options.allowSystemGroup === true);
+        if (!allowSystemGroup && String(targetPhone).endsWith('@g.us') && _isGroupDeleted(targetPhone)) {
             console.warn(`🚫 [SEND-GROUP-BLOCKED] Intento de enviar mensaje a grupo eliminado: ${targetPhone}`);
             return { success: false, reason: 'group_deleted' };
         }
