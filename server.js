@@ -1990,7 +1990,7 @@ app.post('/api/bot/restart-driver-apps', async (req, res) => {
             clearCache: true,
             forceUpdateCheck: true,
             force_update: vcVal.force_update === true,
-            min_version_web: vcVal.min_version_web || '1.2.263',
+            min_version_web: vcVal.min_version_web || '1.2.264',
             min_version_android: vcVal.min_version_android || '1.2.245',
             android_update_url: vcVal.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app',
             update_message: vcVal.update_message || 'Actualización obligatoria enviada por el Administrador.',
@@ -5274,7 +5274,7 @@ function _getLatestCompletedShiftForVehicle(vehicleId, shiftsList, isSpanishMetr
     };
 }
 
-function validateShiftBusinessRules({ mode, startOdometer, endOdometer, lastVehicleOdometer, earnings, isAdmin, isSpanishMetric = true }) {
+function validateShiftBusinessRules({ mode, startOdometer, endOdometer, lastVehicleOdometer, earnings, earningsNote, isAdmin, isSpanishMetric = true }) {
     const formatKmAR = (n) => Math.round(Number(n) || 0).toLocaleString('es-AR');
 
     if (mode === 'start') {
@@ -5353,7 +5353,8 @@ function validateShiftBusinessRules({ mode, startOdometer, endOdometer, lastVehi
                 error: 'Revisar datos de kilometraje: la diferencia entre el odómetro inicial y final supera el límite permitido de 400 km por turno.'
             };
         }
-        if (!isAdmin && (isNaN(cleanEarnings) || cleanEarnings < MIN_SHIFT_EARNINGS)) {
+        const hasEarningsTextNote = typeof earningsNote === 'string' && /[a-zA-ZáéíóúÁÉÍÓÚñÑ]{2,}/.test(earningsNote);
+        if (!isAdmin && !hasEarningsTextNote && (isNaN(cleanEarnings) || cleanEarnings < MIN_SHIFT_EARNINGS)) {
             return {
                 ok: false,
                 field: 'earnings',
@@ -5485,6 +5486,7 @@ app.post('/api/shifts/validate', async (req, res) => {
             endOdometer: body.endOdometer,
             lastVehicleOdometer,
             earnings: body.earnings,
+            earningsNote: body.earningsNote,
             isAdmin,
             isSpanishMetric
         });

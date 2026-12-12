@@ -67,6 +67,37 @@ const ShiftsModule = (() => {
         return isNaN(n) ? NaN : n;
     }
 
+    function _parseEarningsInput(raw) {
+        const rawStr = (raw === undefined || raw === null) ? '' : String(raw).trim();
+        if (!rawStr) {
+            return { rawText: '', hasLetters: false, hasTextNote: false, amount: NaN, earningsNote: '' };
+        }
+        const hasLetters = /[a-zA-ZáéíóúÁÉÍÓÚñÑ]/.test(rawStr);
+        const hasTextNote = /[a-zA-ZáéíóúÁÉÍÓÚñÑ]{2,}/.test(rawStr);
+
+        if (!hasLetters) {
+            const amount = _parseEarningsARS(rawStr);
+            return { rawText: rawStr, hasLetters: false, hasTextNote: false, amount, earningsNote: '' };
+        }
+
+        // Si escribió texto mezclado con un monto (ej: "60000 efectivo" o "$65.000 MP"), extraer el monto válido
+        const matches = rawStr.match(/\d[\d.,]*/g) || [];
+        let bestAmount = NaN;
+        for (const token of matches) {
+            const parsed = _parseEarningsARS(token);
+            if (!isNaN(parsed) && (isNaN(bestAmount) || parsed > bestAmount)) {
+                bestAmount = parsed;
+            }
+        }
+        return {
+            rawText: rawStr,
+            hasLetters: true,
+            hasTextNote,
+            amount: bestAmount,
+            earningsNote: rawStr
+        };
+    }
+
     function _getShiftChronoMs(shift) {
         if (!shift || typeof shift !== 'object') return 0;
         const endMs = shift.endTime ? Date.parse(shift.endTime) : NaN;
@@ -219,7 +250,9 @@ const ShiftsModule = (() => {
     function _validateEndShiftData({ startOdometer, endOdometer, earningsRaw }) {
         const startKm = Number(startOdometer) || 0;
         const endKm = typeof endOdometer === 'number' ? endOdometer : _parseOdometerValue(endOdometer);
-        const earnings = typeof earningsRaw === 'number' ? earningsRaw : _parseEarningsARS(earningsRaw);
+        const parsedEarn = typeof earningsRaw === 'number'
+            ? { rawText: String(earningsRaw), hasLetters: false, hasTextNote: false, amount: earningsRaw, earningsNote: '' }
+            : _parseEarningsInput(earningsRaw);
 
         if (isNaN(endKm) || endKm <= startKm) {
             return {
@@ -236,14 +269,28 @@ const ShiftsModule = (() => {
                 error: `Revisar datos de kilometraje: la diferencia entre el odómetro inicial y final supera el límite permitido de ${MAX_SHIFT_KM} km por turno.`
             };
         }
+
+        // Si escribió texto/letras (ej: "60000 efectivo" o "Sin viajes"), permitir guardar con monto extraído o 0 + nota
+        if (parsedEarn.hasTextNote) {
+            const finalAmount = (!isNaN(parsedEarn.amount) && parsedEarn.amount >= 0) ? parsedEarn.amount : 0;
+            return {
+                ok: true,
+                kmRecorridos,
+                endOdometer: endKm,
+                earnings: finalAmount,
+                earningsNote: parsedEarn.earningsNote
+            };
+        }
+
+        const earnings = parsedEarn.amount;
         if (isNaN(earnings) || earnings < MIN_SHIFT_EARNINGS) {
             return {
                 ok: false,
                 field: 'earnings',
-                error: 'Revisar datos de dinero: el monto ingresado no puede ser menor a $1.000. Ingresá el importe completo sin abreviar (ej. 60000 en lugar de 60).'
+                error: 'Revisar datos de dinero: el monto ingresado no puede ser menor a $1.000. Ingresá el importe completo sin abreviar (ej. 60000 en lugar de 60) o escribí un detalle.'
             };
         }
-        return { ok: true, kmRecorridos, endOdometer: endKm, earnings };
+        return { ok: true, kmRecorridos, endOdometer: endKm, earnings, earningsNote: parsedEarn.earningsNote || '' };
     }
 
     function _getServerOriginShifts() {
@@ -351,8 +398,20 @@ const ShiftsModule = (() => {
         const earnPrevEl = document.getElementById('shiftEarningsPreview');
         const earnErrEl = document.getElementById('shiftEndEarningsErrorBox');
         if (rawEarn !== undefined && rawEarn !== null && String(rawEarn).trim() !== '') {
-            const earnVal = _parseEarningsARS(rawEarn);
-            if (isNaN(earnVal) || earnVal < MIN_SHIFT_EARNINGS) {
+            const parsedEarn = _parseEarningsInput(rawEarn);
+            const earnVal = parsedEarn.amount;
+            if (parsedEarn.hasTextNote) {
+                if (earnErrEl) earnErrEl.style.display = 'none';
+                if (earnPrevEl) {
+                    earnPrevEl.style.display = 'block';
+                    earnPrevEl.style.color = '#34d399';
+                    if (!isNaN(earnVal) && earnVal > 0) {
+                        earnPrevEl.textContent = `💰 Monto a registrar: ${_formatMoneyAR(earnVal)} — 📝 "${parsedEarn.earningsNote}"`;
+                    } else {
+                        earnPrevEl.textContent = `📝 Detalle a registrar: "${parsedEarn.earningsNote}"`;
+                    }
+                }
+            } else if (isNaN(earnVal) || earnVal < MIN_SHIFT_EARNINGS) {
                 if (earnPrevEl) {
                     earnPrevEl.style.display = 'block';
                     earnPrevEl.style.color = '#f87171';
@@ -360,7 +419,7 @@ const ShiftsModule = (() => {
                 }
                 if (earnErrEl) {
                     earnErrEl.style.display = 'block';
-                    earnErrEl.textContent = '🚨 Revisar datos de dinero: el monto ingresado no puede ser menor a $1.000. Ingresá el importe completo sin abreviar (ej. 60000 en lugar de 60).';
+                    earnErrEl.textContent = '🚨 Revisar datos de dinero: el monto ingresado no puede ser menor a $1.000. Ingresá el importe completo sin abreviar (ej. 60000 en lugar de 60) o escribí un detalle.';
                 }
             } else {
                 if (earnPrevEl) {
@@ -826,9 +885,9 @@ const ShiftsModule = (() => {
                 ${Components.renderPhotoCapture('shiftOdoEnd', I18n.t('shift_odometer_photo'))}
 
                 <div class="form-group">
-                    <label class="form-label">${I18n.t('shift_earnings')} (${I18n.t('unit_currency')} — Mínimo $1.000 sin abreviar)</label>
+                    <label class="form-label">${I18n.t('shift_earnings')} (${I18n.t('unit_currency')} — Podés escribir monto o texto)</label>
                     <input type="text" class="form-input" id="shiftEarnings"
-                        placeholder="Ej: 60000" inputmode="numeric"
+                        placeholder="Ej: 60000 o 60000 efectivo" inputmode="text" autocomplete="off"
                         oninput="ShiftsModule.onEndShiftInputChange(${Number(shift.startOdometer) || 0})">
                     <div id="shiftEarningsPreview" style="display:none; margin-top:6px; font-size:0.86rem; font-weight:800;"></div>
                     <div id="shiftEndEarningsErrorBox" style="display:none; margin-top:8px; padding:10px 12px; border-radius:8px; background:rgba(239,68,68,0.14); border:1.5px solid #ef4444; color:#fecaca; font-size:0.84rem; font-weight:700; line-height:1.4;"></div>
@@ -1047,7 +1106,7 @@ const ShiftsModule = (() => {
                     <td data-label="${I18n.t('shift_odometer_end')}">${s.endOdometer ? Units.formatDistance(s.endOdometer) : '-'}</td>
                     <td data-label="${I18n.t('shift_total_km')}">${s.endOdometer ? Units.formatDistance(s.endOdometer - s.startOdometer) : '-'}</td>
                     <td data-label="${I18n.t('shift_earnings')}">
-                        ${Auth.isOwner() ? `${I18n.t('unit_currency')}${(s.earnings || 0).toLocaleString()}` : '-'}
+                        ${Auth.isOwner() ? `${I18n.t('unit_currency')}${(s.earnings || 0).toLocaleString()}${s.earningsNote ? `<div style="font-size:11px; color:var(--text-secondary); margin-top:2px;">📝 ${Components.escapeHTML(s.earningsNote)}</div>` : ''}` : '-'}
                     </td>
                     <td data-label="📷">
                         ${s.earningsPhoto ? `<button class="btn btn-ghost btn-sm" onclick="ShiftsModule.previewPhoto('${s.id}')" title="Ver captura">👁️</button>` : '-'}
@@ -1503,6 +1562,7 @@ const ShiftsModule = (() => {
             startOdometer: shift.startOdometer,
             endOdometer: odometerKm,
             earnings: endCheck.earnings,
+            earningsNote: endCheck.earningsNote || '',
             language: (typeof I18n !== 'undefined' && typeof I18n.getLanguage === 'function') ? I18n.getLanguage() : 'es',
             distanceUnit: (typeof Units !== 'undefined' && typeof Units.getDistanceUnit === 'function') ? Units.getDistanceUnit() : 'km',
             isAdmin: (typeof Auth !== 'undefined' && Auth.isOwner()) ? true : false
@@ -1533,6 +1593,9 @@ const ShiftsModule = (() => {
             shift.endOdometer = odometerKm;
             shift.endOdometerPhoto = odoPhoto ? 'migrated' : null;
             shift.earnings = earnings;
+            if (endCheck.earningsNote) {
+                shift.earningsNote = endCheck.earningsNote;
+            }
             shift.earningsPhoto = earningsPhoto ? 'migrated' : null;
             shift.driverName = Auth.getUserName();
             // Persistir nombre del vehículo si no existe aún
@@ -1848,7 +1911,7 @@ const ShiftsModule = (() => {
             </div>
             <div class="form-group">
                 <label class="form-label">${I18n.t('shift_earnings')}</label>
-                <input type="text" inputmode="decimal" id="editShiftEarnings" class="form-input" value="${earningsStr}" oninput="ShiftsModule.validateEditKm()" style="background:#ffffff !important; color:#000000 !important; font-size:20px !important; font-weight:900 !important; border:2px solid #000000 !important;">
+                <input type="text" inputmode="text" id="editShiftEarnings" class="form-input" value="${earningsStr}" oninput="ShiftsModule.validateEditKm()" style="background:#ffffff !important; color:#000000 !important; font-size:20px !important; font-weight:900 !important; border:2px solid #000000 !important;">
                 <div id="editShiftEarningsPreview" style="margin-top:6px; font-size:13px; font-weight:700; color:#34d399;"></div>
             </div>
             <div id="editShiftWarnings" style="display:none; color:#f59e0b; font-size:13px; font-weight:700; margin:6px 0 12px; padding:10px 12px; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.45); border-radius:8px; line-height:1.45;"></div>

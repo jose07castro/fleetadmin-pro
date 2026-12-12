@@ -209,10 +209,11 @@ const DB = (() => {
             const sKm = Number(data.startOdometer);
             const eKm = Number(data.endOdometer);
             const earn = Number(data.earnings);
+            const hasEarningsTextNote = typeof data.earningsNote === 'string' && /[a-zA-ZáéíóúÁÉÍÓÚñÑ]{2,}/.test(data.earningsNote);
             if (isNaN(eKm) || eKm <= sKm || (eKm - sKm) > 400) {
                 throw new Error('Revisar datos de kilometraje: la diferencia entre el odómetro inicial y final supera el límite permitido de 400 km por turno.');
             }
-            if (isNaN(earn) || earn < 1000) {
+            if (!hasEarningsTextNote && (isNaN(earn) || earn < 1000)) {
                 throw new Error('Revisar datos de dinero: el monto ingresado no puede ser menor a $1.000. Ingresá el importe completo sin abreviar (ej. 60000 en lugar de 60).');
             }
         }
