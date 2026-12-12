@@ -3,7 +3,7 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=0, viewport-fit=cover">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=0">
     <script>
         // ☠️ v120: LIMPIEZA INCONDICIONAL de IndexedDB 'fleet-admin-db'
         // Purga envíos fallidos y datos corruptos en cada carga.
@@ -57,9 +57,9 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap"
         rel="stylesheet">
     <!-- Google Maps API -->
-    <link rel="stylesheet" href="css/index.css?v=261">
-    <link rel="stylesheet" href="css/components.css?v=261">
-    <link rel="stylesheet" href="css/modules.css?v=261">
+    <link rel="stylesheet" href="css/index.css?v=260">
+    <link rel="stylesheet" href="css/components.css?v=260">
+    <link rel="stylesheet" href="css/modules.css?v=260">
 </head>
 
 <body>
@@ -90,16 +90,16 @@
     <script src="https://cdn.jsdelivr.net/npm/bcryptjs@2.4.3/dist/bcrypt.min.js"></script>
 
     <!-- Scripts del sistema -->
-    <script src="js/i18n.js?v=261"></script>
-    <script src="js/firebase-config.js?v=261"></script>
-    <script src="js/storage.js?v=261"></script>
-    <script src="js/db.js?v=261"></script>
-    <script src="js/units.js?v=261"></script>
-    <script src="js/auth.js?v=261"></script>
-    <script src="js/alerts.js?v=261"></script>
-    <script src="js/components.js?v=261"></script>
-    <script src="js/modules/onboarding.js?v=261"></script>
-    <script src="js/router.js?v=261"></script>
+    <script src="js/i18n.js?v=260"></script>
+    <script src="js/firebase-config.js?v=260"></script>
+    <script src="js/storage.js?v=260"></script>
+    <script src="js/db.js?v=260"></script>
+    <script src="js/units.js?v=260"></script>
+    <script src="js/auth.js?v=260"></script>
+    <script src="js/alerts.js?v=260"></script>
+    <script src="js/components.js?v=260"></script>
+    <script src="js/modules/onboarding.js?v=260"></script>
+    <script src="js/router.js?v=260"></script>
     <!-- Prevenir alertas de autenticación y asegurar Google Maps API Key oficial -->
     <script>
         window.GOOGLE_MAPS_API_KEY = window.GOOGLE_MAPS_API_KEY || 'AIzaSyCYbKjTGjzumG0hLc8jy0NNapVlBl8wd7g';
@@ -108,130 +108,25 @@
         };
     </script>
     <script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyCYbKjTGjzumG0hLc8jy0NNapVlBl8wd7g&libraries=places"></script>
-    <script src="js/modules/radar-v126.js?v=261"></script>
-    <script src="js/modules/traffic-alerts.js?v=261"></script>
-    <script src="js/modules/copilot.js?v=261"></script>
-    <script src="js/modules/sos.js?v=261"></script>
-    <script src="js/modules/voice-alert.js?v=261"></script>
-    <script src="js/modules/kitt-voice.js?v=261"></script>
-    <script src="js/gps-permissions.js?v=261"></script>
-    <script src="js/fcm.js?v=261"></script>
-    <script src="js/notifications.js?v=261"></script>
-    <script src="js/pwa-install.js?v=261"></script>
-    <script src="js/ui-settings.js?v=261"></script>
-    <script src="js/android-services.js?v=261"></script>
-    <script src="js/app.js?v=261"></script>
+    <script src="js/modules/radar-v126.js?v=260"></script>
+    <script src="js/modules/traffic-alerts.js?v=260"></script>
+    <script src="js/modules/copilot.js?v=260"></script>
+    <script src="js/modules/sos.js?v=260"></script>
+    <script src="js/modules/voice-alert.js?v=260"></script>
+    <script src="js/modules/kitt-voice.js?v=260"></script>
+    <script src="js/gps-permissions.js?v=260"></script>
+    <script src="js/fcm.js?v=260"></script>
+    <script src="js/notifications.js?v=260"></script>
+    <script src="js/pwa-install.js?v=260"></script>
+    <script src="js/ui-settings.js?v=260"></script>
+    <script src="js/android-services.js?v=260"></script>
+    <script src="js/app.js?v=260"></script>
 
     <script>
         // =============================================
-        // Helper Compartido: Limpieza de SW + Cachés + Recarga Forzada (Web/PWA & Android Capacitor)
-        // Conserva localStorage y sessionStorage intactos (sesión y turno activo).
-        // =============================================
-        window.FleetUpdateReloader = (function() {
-            var _reloading = false;
-
-            function buildCacheBustUrl() {
-                try {
-                    var loc = window.location;
-                    if (loc.origin && loc.origin !== 'null') {
-                        return loc.origin + (loc.pathname || '/') + '?v=' + Date.now();
-                    }
-                    var u = new URL(loc.href);
-                    u.search = '?v=' + Date.now();
-                    return u.toString();
-                } catch (_) {
-                    return '?v=' + Date.now();
-                }
-            }
-
-            async function clearSwAndCaches() {
-                try {
-                    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker) {
-                        var regs = await navigator.serviceWorker.getRegistrations().catch(function() { return []; });
-                        if ((!regs || !regs.length) && typeof navigator.serviceWorker.getRegistration === 'function') {
-                            var singleReg = await navigator.serviceWorker.getRegistration().catch(function() { return null; });
-                            if (singleReg) regs = [singleReg];
-                        }
-                        await Promise.all((regs || []).map(async function(reg) {
-                            try {
-                                if (reg && reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-                            } catch (_) {}
-                            try {
-                                if (reg && reg.active) reg.active.postMessage({ type: 'CLEAR_ALL_CACHES' });
-                            } catch (_) {}
-                            try {
-                                if (reg && typeof reg.unregister === 'function') await reg.unregister();
-                            } catch (_) {}
-                        }));
-                    }
-                } catch (_) {}
-
-                try {
-                    if (typeof window !== 'undefined' && 'caches' in window && window.caches) {
-                        var cacheNames = await window.caches.keys().catch(function() { return []; });
-                        await Promise.all((cacheNames || []).map(function(name) {
-                            return window.caches.delete(name).catch(function() {});
-                        }));
-                    }
-                } catch (_) {}
-            }
-
-            async function forceCleanReload(opts) {
-                opts = opts || {};
-                var btn = opts.button || null;
-                var statusEl = opts.statusEl || null;
-                if (btn) {
-                    if (!opts.bypassLock && btn.dataset && btn.dataset.updating === '1') return;
-                    if (btn.dataset) btn.dataset.updating = '1';
-                    btn.disabled = true;
-                    btn.textContent = opts.loadingText || '⏳ Actualizando...';
-                    btn.style.opacity = '0.85';
-                    btn.style.pointerEvents = 'none';
-                }
-                if (statusEl) {
-                    statusEl.textContent = opts.statusText || 'Limpiando caché y recargando la última versión...';
-                }
-
-                if (_reloading) return;
-                _reloading = true;
-
-                var timeoutMs = (typeof opts.timeoutMs === 'number' && opts.timeoutMs > 0) ? opts.timeoutMs : 2000;
-                var navigated = false;
-                var navigateNow = function() {
-                    if (navigated) return;
-                    navigated = true;
-                    try {
-                        window.location.replace(buildCacheBustUrl());
-                    } catch (_) {
-                        try { window.location.reload(true); } catch (__e) { window.location.reload(); }
-                    }
-                };
-
-                // Tiempo máximo garantizado (2s por defecto): si el WebView demora limpiando caché, recarga igual
-                var hardTimer = setTimeout(navigateNow, timeoutMs);
-
-                try {
-                    await clearSwAndCaches();
-                } catch (_) {}
-
-                if (opts.delayMs && opts.delayMs > 0 && !navigated) {
-                    await new Promise(function(resolve) { setTimeout(resolve, opts.delayMs); });
-                }
-                clearTimeout(hardTimer);
-                navigateNow();
-            }
-
-            return {
-                buildCacheBustUrl: buildCacheBustUrl,
-                clearSwAndCaches: clearSwAndCaches,
-                forceCleanReload: forceCleanReload
-            };
-        })();
-
-        // =============================================
         // Service Worker Registration + Update Modal
         // =============================================
-        if ('serviceWorker' in navigator && typeof navigator.serviceWorker.register === 'function') {
+        if ('serviceWorker' in navigator) {
             navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
                 .then(reg => {
                     console.log('Service Worker registrado:', reg.scope);
@@ -266,30 +161,25 @@
                 })
                 .catch(err => console.error('Error registrando SW:', err));
 
-            // Cuando el nuevo SW tome control, recargar solo si no hay un formulario abierto (salvo toque explícito)
+            // Cuando el nuevo SW tome control, recargar solo si no hay un formulario abierto
             let _refreshing = false;
             navigator.serviceWorker.addEventListener('controllerchange', () => {
                 if (_refreshing) return;
-                if (!window._manualUpdateRequested && typeof App !== 'undefined' && typeof App.isEditingForm === 'function' && App.isEditingForm()) {
+                if (typeof App !== 'undefined' && typeof App.isEditingForm === 'function' && App.isEditingForm()) {
                     if (typeof App.checkForLiveAppUpdate === 'function') {
                         App.checkForLiveAppUpdate('sw_controllerchange');
                     }
                     return;
                 }
                 _refreshing = true;
-                window.FleetUpdateReloader.forceCleanReload({ timeoutMs: 2000 });
+                window.location.reload();
             });
         }
 
         function _showUpdateModal() {
             if (document.getElementById('sw-update-overlay')) return;
-            try {
-                if (document.activeElement && typeof document.activeElement.blur === 'function') {
-                    document.activeElement.blur();
-                }
-            } catch (_) {}
 
-            // Estilos del modal con z-index máximo y pointer-events explícito
+            // Estilos del modal
             if (!document.getElementById('sw-update-styles')) {
                 const style = document.createElement('style');
                 style.id = 'sw-update-styles';
@@ -297,48 +187,46 @@
                     @keyframes fadeInOverlay { from { opacity: 0; } to { opacity: 1; } }
                     @keyframes scaleInModal { from { opacity: 0; transform: scale(0.85) translateY(20px); } to { opacity: 1; transform: scale(1) translateY(0); } }
                     @keyframes pulseBtn { 0%, 100% { box-shadow: 0 0 0 0 rgba(99,102,241,0.5); } 50% { box-shadow: 0 0 0 12px rgba(99,102,241,0); } }
-                    #sw-update-overlay { position:fixed; inset:0; z-index:2147483647 !important; pointer-events:auto !important; touch-action:manipulation; background:rgba(2,6,23,0.88); backdrop-filter:blur(8px); display:flex; align-items:center; justify-content:center; padding:20px; animation:fadeInOverlay .3s ease; }
-                    #sw-update-card { position:relative; z-index:2; pointer-events:auto !important; background:linear-gradient(160deg, #0f172a 0%, #1e1b4b 100%); border:1.5px solid rgba(129,140,248,0.45); border-radius:20px; padding:32px 26px; max-width:380px; width:100%; text-align:center; animation:scaleInModal .4s ease; box-shadow:0 25px 60px rgba(0,0,0,0.65); }
+                    #sw-update-overlay { position:fixed; inset:0; z-index:999999; background:rgba(0,0,0,0.7); backdrop-filter:blur(6px); display:flex; align-items:center; justify-content:center; animation:fadeInOverlay .3s ease; }
+                    #sw-update-card { background-image: linear-gradient(rgba(15, 23, 42, 0.45), rgba(15, 23, 42, 0.45)), url('../assets/wallpaper-v137.png'); border:1px solid rgba(129,140,248,0.3); border-radius:20px; padding:32px 28px; max-width:380px; width:90%; text-align:center; animation:scaleInModal .4s ease; box-shadow:0 25px 60px rgba(0,0,0,0.5); }
                     #sw-update-card .update-icon { font-size:52px; margin-bottom:12px; }
                     #sw-update-card h2 { color:#e0e7ff; font-family:'Inter',sans-serif; font-size:20px; font-weight:700; margin:0 0 8px; }
-                    #sw-update-card p { color:#a5b4fc; font-family:'Inter',sans-serif; font-size:14px; margin:0 0 20px; line-height:1.5; }
-                    #sw-update-status { color:#cbd5e1; font-family:'Inter',sans-serif; font-size:12px; margin-top:12px; min-height:16px; }
-                    .sw-btn-update { position:relative; z-index:3; pointer-events:auto !important; touch-action:manipulation; -webkit-tap-highlight-color:transparent; background:linear-gradient(135deg,#6366f1,#818cf8); color:white; border:none; padding:15px 28px; border-radius:12px; font-size:16px; font-weight:700; cursor:pointer; font-family:'Inter',sans-serif; animation:pulseBtn 2s infinite; width:100%; }
-                    .sw-btn-update:disabled { cursor:wait; animation:none; opacity:0.85; }
-                    .sw-btn-update:hover:not(:disabled) { transform:translateY(-2px); box-shadow:0 8px 25px rgba(99,102,241,0.4); }
+                    #sw-update-card p { color:#a5b4fc; font-family:'Inter',sans-serif; font-size:14px; margin:0 0 24px; line-height:1.5; }
+                    #sw-update-card .countdown { color:#818cf8; font-size:12px; margin-top:12px; font-family:'Inter',sans-serif; }
+                    .sw-btn-update { background:linear-gradient(135deg,#6366f1,#818cf8); color:white; border:none; padding:14px 36px; border-radius:12px; font-size:16px; font-weight:700; cursor:pointer; font-family:'Inter',sans-serif; animation:pulseBtn 2s infinite; width:100%; }
+                    .sw-btn-update:hover { transform:translateY(-2px); box-shadow:0 8px 25px rgba(99,102,241,0.4); }
                 `;
                 document.head.appendChild(style);
             }
 
             const overlay = document.createElement('div');
             overlay.id = 'sw-update-overlay';
-            overlay.setAttribute('role', 'dialog');
-            overlay.setAttribute('aria-modal', 'true');
             overlay.innerHTML = `
                 <div id="sw-update-card">
                     <div class="update-icon">🚀</div>
                     <h2>¡Nueva Versión Disponible!</h2>
                     <p>Hay una actualización con mejoras y correcciones.<br>Presioná el botón para aplicar los cambios.</p>
-                    <button id="btnSwUpdateNow" type="button" class="sw-btn-update" onclick="window._applyUpdate(this)">🚀 Actualizar Ahora</button>
-                    <div id="sw-update-status"></div>
+                    <button class="sw-btn-update" onclick="_applyUpdate()">Actualizar Ahora</button>
                 </div>
             `;
             document.body.appendChild(overlay);
         }
 
-        function _applyUpdate(btnEl) {
-            window._manualUpdateRequested = true;
-            var btn = btnEl || document.getElementById('btnSwUpdateNow');
-            var statusEl = document.getElementById('sw-update-status');
-            return window.FleetUpdateReloader.forceCleanReload({
-                button: btn,
-                statusEl: statusEl,
-                loadingText: '⏳ Actualizando...',
-                statusText: 'Limpiando caché y descargando última versión...',
-                timeoutMs: 2000
+        function _applyUpdate() {
+            // Limpiar cachés y forzar recarga
+            if ('caches' in window) {
+                caches.keys().then(names => Promise.all(names.map(n => caches.delete(n))));
+            }
+            navigator.serviceWorker.getRegistration().then(r => {
+                if (r && r.waiting) {
+                    r.waiting.postMessage({ type: 'SKIP_WAITING' });
+                } else {
+                    window.location.reload(true);
+                }
+            }).catch(() => {
+                window.location.reload(true);
             });
         }
-        window._applyUpdate = _applyUpdate;
     </script>
 </body>
 

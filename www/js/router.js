@@ -33,7 +33,7 @@ const Router = (() => {
                 existingScript.remove(); // Remover el script viejo inyectado para forzar la recarga del archivo actualizado
             }
             const script = document.createElement('script');
-            script.src = `${path}?v=261_${Date.now()}`;
+            script.src = `${path}?v=260_${Date.now()}`;
             script.onload = resolve;
             script.onerror = reject;
             document.body.appendChild(script);
@@ -118,11 +118,6 @@ const Router = (() => {
         if (currentRoute === 'alcoholemia' && route !== 'alcoholemia') {
             if (typeof AlcoholemiaModule !== 'undefined' && typeof AlcoholemiaModule.cleanup === 'function') {
                 AlcoholemiaModule.cleanup();
-            }
-        }
-        if (currentRoute === 'vehicles' && route !== 'vehicles') {
-            if (typeof VehiclesModule !== 'undefined' && typeof VehiclesModule.cleanup === 'function') {
-                VehiclesModule.cleanup();
             }
         }
 

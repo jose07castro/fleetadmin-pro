@@ -109,42 +109,25 @@ window.DashboardModule = (() => {
                 communityBadgeCount = c > 99 ? '99+' : String(c);
             } catch (e) { communityBadgeCount = '0'; }
 
-            let annData = null, annOwnerData = null, vcData = null, liveVerInfo = null;
+            let annData = null, annOwnerData = null, vcData = null;
             try { annData = await DB.getSetting('announcement'); } catch(e) {}
             try { annOwnerData = await DB.getSetting('announcement_owner'); } catch(e) {}
-            if (Auth.isOwner()) {
+            if (Auth.isOwner() && typeof firebaseDB !== 'undefined') {
                 try {
-                    if (typeof firebaseDB !== 'undefined') {
-                        const vcSnap = await firebaseDB.ref('app_config/version_control').once('value');
-                        vcData = vcSnap.val();
-                    }
+                    const vcSnap = await firebaseDB.ref('app_config/version_control').once('value');
+                    vcData = vcSnap.val();
                 } catch(e) {}
-                try {
-                    const srvOrigin = (window.location.protocol === 'file:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-                        ? 'https://fleetadmin-web-nueva.onrender.com'
-                        : window.location.origin;
-                    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-                    const tm = ctrl ? setTimeout(() => ctrl.abort(), 2500) : null;
-                    const r = await fetch(`${srvOrigin}/api/version-check?t=${Date.now()}`, { cache: 'no-store', ...(ctrl ? { signal: ctrl.signal } : {}) });
-                    if (tm) clearTimeout(tm);
-                    if (r && r.ok) liveVerInfo = await r.json();
-                } catch (_) {}
             }
             const annText = annData?.bannerText || '';
             const annActive = !!annData?.bannerActive;
             const annOwnerText = annOwnerData?.bannerText || '';
             const annOwnerActive = !!annOwnerData?.bannerActive;
-            const currentAppVer = window.APP_VERSION || '1.2.258';
-            const liveWebVer = (liveVerInfo && liveVerInfo.live_web_version) || currentAppVer;
-            const liveAndroidVer = (liveVerInfo && liveVerInfo.live_android_version) || liveWebVer;
-            const vcAutoFollow = (liveVerInfo && typeof liveVerInfo.auto_follow_latest === 'boolean')
-                ? liveVerInfo.auto_follow_latest
-                : (vcData ? vcData.auto_follow_latest !== false : true);
-            const vcMinWeb = (vcAutoFollow ? liveWebVer : (vcData?.min_version_web || liveWebVer));
-            const vcMinAndroid = (vcAutoFollow ? (liveVerInfo?.min_version_android || liveAndroidVer) : (vcData?.min_version_android || liveAndroidVer));
-            const vcUpdateMsg = (vcData?.update_message || liveVerInfo?.update_message) || 'Actualización obligatoria requerida para continuar trabajando.';
-            const vcAndroidUrl = (vcData?.android_update_url || liveVerInfo?.android_update_url) || 'https://play.google.com/apps/internaltest/4700301112954605643';
-            const vcForceActive = vcData ? (vcData.force_update === true && vcData.force_update_android !== false) : Boolean(liveVerInfo && liveVerInfo.force_update === true);
+            const currentAppVer = window.APP_VERSION || '1.2.260';
+            const vcMinWeb = vcData?.min_version_web || currentAppVer;
+            const vcMinAndroid = vcData?.min_version_android || '1.2.245';
+            const vcUpdateMsg = vcData?.update_message || 'Mejoras críticas de rendimiento, rastreo GPS en tiempo real y estabilidad general.';
+            const vcAndroidUrl = vcData?.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app';
+            const vcForceActive = vcData ? (vcData.force_update === true && vcData.force_update_android !== false) : false;
 
             // Wiring de toggles después del mount
             setTimeout(() => _wireAnnouncementToggles(), 100);
@@ -294,52 +277,41 @@ window.DashboardModule = (() => {
                     ${Auth.isOwner() ? `
                     <div class="dashboard-section" id="versionControlAdminCard" style="margin-bottom:var(--space-6);">
                         <div class="dashboard-section-title" style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
-                            <span>🚀 Actualización Obligatoria Automática</span>
-                            <span style="font-size:0.75rem; font-weight:700; color:#facc15; background:rgba(250,204,21,0.12); border:1px solid rgba(250,204,21,0.35); padding:3px 10px; border-radius:999px;">Última publicada: Web v${liveWebVer} · Android v${liveAndroidVer}</span>
+                            <span>🚀 Publicar Actualización Obligatoria</span>
+                            <span style="font-size:0.75rem; font-weight:700; color:#facc15; background:rgba(250,204,21,0.12); border:1px solid rgba(250,204,21,0.35); padding:3px 10px; border-radius:999px;">App actual: v${currentAppVer}</span>
                         </div>
                         <div class="card" style="padding:var(--space-5); border-left:4px solid #facc15;">
-                            <p style="font-size:0.82rem; color:var(--text-secondary); margin-bottom:var(--space-3); line-height:1.45;">
-                                Cuando está encendido, cada nueva actualización que publicás en Render o Play Store pasa a ser obligatoria para toda la flota antes de poder abrir la app. Si alguien está cargando un viaje o turno, espera hasta que guarde.
+                            <p style="font-size:0.82rem; color:var(--text-secondary); margin-bottom:var(--space-4); line-height:1.45;">
+                                Dispará en tiempo real un bloqueo visual y alerta sonora en Web y Android para toda la flota. Si un chofer está cargando un viaje, turno o factura, se mostrará una barra amarilla hasta que guarde.
                             </p>
                             <div style="margin-bottom:var(--space-3); padding:10px 12px; border-radius:var(--radius-md); background:${vcForceActive ? 'rgba(239,68,68,0.12)' : 'rgba(16,185,129,0.1)'}; border:1px solid ${vcForceActive ? 'rgba(239,68,68,0.4)' : 'rgba(16,185,129,0.35)'}; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
-                                <span style="font-weight:700; font-size:0.85rem;">🔒 Exigir SIEMPRE la última versión al abrir la app</span>
+                                <span style="font-weight:700; font-size:0.85rem;">🚨 Exigir Actualización Obligatoria de Play Store (Emergencia)</span>
                                 <label class="toggle-label" for="vcEmergencyToggle" style="margin:0;">
                                     <input type="checkbox" id="vcEmergencyToggle" class="toggle-input" ${vcForceActive ? 'checked' : ''} onchange="DashboardModule.togglePlayStoreForceUpdate(this.checked)">
                                     <div class="toggle-switch"><div class="toggle-knob"></div></div>
                                     <span id="vcEmergencyStatusLbl" class="toggle-status" style="font-weight:800;">${vcForceActive ? '🔒 ON (Bloqueando)' : '✅ OFF (Destrabado)'}</span>
                                 </label>
                             </div>
-                            <div style="margin-bottom:var(--space-3); padding:9px 12px; border-radius:var(--radius-md); background:rgba(250,204,21,0.08); border:1px solid rgba(250,204,21,0.28);">
-                                <label class="toggle-label" for="vcAutoFollow" style="margin:0;">
-                                    <input type="checkbox" id="vcAutoFollow" class="toggle-input" ${vcAutoFollow ? 'checked' : ''} onchange="if(this.checked){ document.getElementById('vcMinWeb').value='${liveWebVer}'; document.getElementById('vcMinAndroid').value='${liveAndroidVer}'; }">
-                                    <div class="toggle-switch"><div class="toggle-knob"></div></div>
-                                    <span class="toggle-status" style="font-weight:700; color:#fde047;">⚡ Subir versión obligatoria automáticamente en cada despliegue</span>
-                                </label>
-                            </div>
                             <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:var(--space-3); margin-bottom:var(--space-3);">
                                 <div class="form-group" style="margin-bottom:0;">
                                     <label class="form-label">Versión mínima Web / PWA</label>
                                     <div style="display:flex; gap:6px;">
-                                        <input type="text" class="form-input" id="vcMinWeb" value="${vcMinWeb.replace(/"/g, '&quot;')}" placeholder="${liveWebVer}" style="font-weight:700;">
+                                        <input type="text" class="form-input" id="vcMinWeb" value="${vcMinWeb.replace(/"/g, '&quot;')}" placeholder="Ej: 1.2.260" style="font-weight:700;">
                                         <button type="button" class="btn btn-sm" style="background:var(--bg-tertiary); border:1px solid var(--border-color);" onclick="DashboardModule.bumpVersionInput('vcMinWeb')" title="Subir versión +1">+1</button>
                                     </div>
                                 </div>
                                 <div class="form-group" style="margin-bottom:0;">
                                     <label class="form-label">Versión mínima Android (min_version_android)</label>
                                     <div style="display:flex; gap:6px;">
-                                        <input type="text" class="form-input" id="vcMinAndroid" value="${vcMinAndroid.replace(/"/g, '&quot;')}" placeholder="${liveAndroidVer}" style="font-weight:700;">
+                                        <input type="text" class="form-input" id="vcMinAndroid" value="${vcMinAndroid.replace(/"/g, '&quot;')}" placeholder="Ej: 1.2.245" style="font-weight:700;">
                                         <button type="button" class="btn btn-sm" style="background:var(--bg-tertiary); border:1px solid var(--border-color);" onclick="DashboardModule.bumpVersionInput('vcMinAndroid')" title="Subir versión +1">+1</button>
                                     </div>
-                                    <small style="color:var(--text-tertiary); font-size:0.72rem;">Con el modo automático encendido, este valor acompaña solo a cada nuevo despliegue.</small>
+                                    <small style="color:var(--text-tertiary); font-size:0.72rem;">Solo subir tras aprobación en Google Play.</small>
                                 </div>
                             </div>
                             <div class="form-group" style="margin-bottom:var(--space-3);">
-                                <label class="form-label">Enlace de actualización Android (Prueba Interna / Play Store)</label>
-                                <input type="url" class="form-input" id="vcAndroidUrl" value="${vcAndroidUrl.replace(/"/g, '&quot;')}" placeholder="https://play.google.com/apps/internaltest/4700301112954605643">
-                                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
-                                    <button type="button" class="btn btn-sm" style="font-size:0.72rem; padding:3px 8px; background:rgba(16,185,129,0.14); color:#6ee7b7; border:1px solid rgba(16,185,129,0.35);" onclick="document.getElementById('vcAndroidUrl').value='https://play.google.com/apps/internaltest/4700301112954605643';">🧪 Link Prueba Interna</button>
-                                    <button type="button" class="btn btn-sm" style="font-size:0.72rem; padding:3px 8px; background:rgba(59,130,246,0.14); color:#93c5fd; border:1px solid rgba(59,130,246,0.35);" onclick="document.getElementById('vcAndroidUrl').value='https://play.google.com/store/apps/details?id=com.fleetadminpro.app';">🏪 Play Store Producción</button>
-                                </div>
+                                <label class="form-label">Enlace de actualización Android (Play Store o APK)</label>
+                                <input type="url" class="form-input" id="vcAndroidUrl" value="${vcAndroidUrl.replace(/"/g, '&quot;')}" placeholder="https://play.google.com/store/apps/details?id=com.fleetadminpro.app">
                             </div>
                             <div class="form-group" style="margin-bottom:var(--space-3);">
                                 <label class="form-label">Nota de cambios (Aviso al chofer)</label>
@@ -386,7 +358,6 @@ window.DashboardModule = (() => {
                                         <option value="all">🌐 Todos los choferes de la flota</option>
                                     </select>
                                     <button type="button" id="btnDashRestartDriver" class="btn btn-primary btn-sm" onclick="DashboardModule.restartSpecificDriverApp()">🔄 Reiniciar App</button>
-                                    <button type="button" id="btnDashSendUpdateLink" class="btn btn-sm" style="background:linear-gradient(135deg,#10b981,#059669); color:#fff; font-weight:700;" onclick="DashboardModule.sendUpdateLinkWhatsApp()">📲 Enviar Link x WhatsApp</button>
                                 </div>
                             </div>
                         </div>
@@ -1321,96 +1292,39 @@ window.DashboardModule = (() => {
         }
     }
 
-    const _ANDROID_VERSION_CODE_MAP = {
-        '1.2.161': 69, '1.2.182': 90, '1.2.228': 152, '1.2.237': 161, '1.2.238': 162,
-        '1.2.240': 164, '1.2.241': 165, '1.2.243': 167, '1.2.244': 168, '1.2.245': 169,
-        '1.2.246': 170, '1.2.247': 171, '1.2.248': 172, '1.2.249': 173, '1.2.250': 174,
-        '1.2.251': 175, '1.2.253': 176, '1.2.254': 177, '1.2.255': 178, '1.2.258': 180, '1.2.259': 182
-    };
-
-    function _resolveAndroidMinVersionCode(minAndroid) {
-        const clean = String(minAndroid || '').replace(/^v/i, '').trim();
-        if (clean && Object.prototype.hasOwnProperty.call(_ANDROID_VERSION_CODE_MAP, clean)) {
-            return _ANDROID_VERSION_CODE_MAP[clean];
-        }
-        const parts = clean.split('.').map(n => parseInt(n, 10) || 0);
-        const patchNum = parts[2] || 0;
-        if (parts[0] === 1 && parts[1] === 2) {
-            // Desde v1.2.259 (code 182), el shell Android carga en vivo desde Render y no exige nuevo AAB por mejoras web
-            if (patchNum >= 259) return 182;
-            if (patchNum >= 253) return patchNum - 77;
-            if (patchNum >= 240) return patchNum - 76;
-        }
-        return 53;
-    }
-
     async function togglePlayStoreForceUpdate(forceEnabled) {
         if (!Auth.isOwner()) {
             Components.showToast('Solo el Administrador puede modificar este bloqueo.', 'danger');
             return;
         }
         const enabled = !!forceEnabled;
-        const autoFollowEl = document.getElementById('vcAutoFollow');
-        const autoFollow = autoFollowEl ? !!autoFollowEl.checked : true;
-        const fallbackVer = window.APP_VERSION || '1.2.258';
-        let minAndroid = (document.getElementById('vcMinAndroid')?.value || fallbackVer).replace(/^v/i, '').trim() || fallbackVer;
-        let minWeb = (document.getElementById('vcMinWeb')?.value || fallbackVer).replace(/^v/i, '').trim() || fallbackVer;
-        let inferredCode = enabled ? _resolveAndroidMinVersionCode(minAndroid) : 53;
-
+        const minAndroid = (document.getElementById('vcMinAndroid')?.value || '1.2.245').replace(/^v/i, '').trim() || '1.2.245';
+        const minWeb = (document.getElementById('vcMinWeb')?.value || (window.APP_VERSION || '1.2.260')).replace(/^v/i, '').trim();
         try {
-            const srvOrigin = (window.location.protocol === 'file:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-                ? 'https://fleetadmin-web-nueva.onrender.com'
-                : window.location.origin;
-            let updatedViaServer = false;
-            try {
-                const res = await fetch(`${srvOrigin}/api/admin/version-control`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        force_update: enabled,
-                        auto_follow_latest: autoFollow,
-                        min_version_android: minAndroid,
-                        min_version_web: minWeb,
-                        updated_by: Auth.getUserName() || 'OwnerAdmin'
-                    })
-                });
-                const json = await res.json();
-                if (res.ok && json && json.ok && json.config) {
-                    updatedViaServer = true;
-                    minAndroid = json.config.min_version_android || minAndroid;
-                    minWeb = json.config.min_version_web || minWeb;
-                    inferredCode = json.config.min_version_code_android || inferredCode;
-                }
-            } catch (_) {}
-
-            if (!updatedViaServer && typeof firebaseDB !== 'undefined') {
+            if (typeof firebaseDB !== 'undefined') {
                 await firebaseDB.ref('app_config/version_control').update({
                     force_update: enabled,
                     force_update_android: enabled,
-                    auto_follow_latest: autoFollow,
                     min_version_android: minAndroid,
-                    min_version_code_android: inferredCode,
-                    min_version_code_for_name: minAndroid,
                     min_version_web: minWeb,
                     updated_at: new Date().toISOString(),
                     updated_by: Auth.getUserName() || 'OwnerAdmin'
                 });
+                const patchNum = parseInt(minAndroid.split('.')[2] || '0', 10);
+                const inferredCode = (enabled && patchNum >= 240) ? (patchNum - 76) : 53;
                 await firebaseDB.ref('global_settings/min_version').update({
                     minVersionCode: inferredCode,
                     minVersionName: minAndroid,
                     updatedAt: new Date().toISOString()
                 }).catch(() => {});
             }
-
-            if (document.getElementById('vcMinAndroid')) document.getElementById('vcMinAndroid').value = minAndroid;
-            if (document.getElementById('vcMinWeb')) document.getElementById('vcMinWeb').value = minWeb;
             const lbl = document.getElementById('vcEmergencyStatusLbl');
             if (lbl) lbl.textContent = enabled ? '🔒 ON (Bloqueando)' : '✅ OFF (Destrabado)';
             const fc = document.getElementById('vcForceUpdate');
             if (fc) fc.checked = enabled;
             const flbl = document.getElementById('vcForceStatusLabel');
             if (flbl) flbl.textContent = enabled ? '🔒 Bloqueo Activo' : '⚫ Bloqueo Pausado';
-            Components.showToast(enabled ? `🔒 Bloqueo Obligatorio ACTIVADO (mín v${minAndroid} • c${inferredCode})` : '✅ Bloqueo Obligatorio APAGADO — usuarios destrabados', enabled ? 'warning' : 'success');
+            Components.showToast(enabled ? `🔒 Play Store Obligatorio ACTIVADO (mín v${minAndroid})` : '✅ Bloqueo de Play Store APAGADO — usuarios destrabados', enabled ? 'warning' : 'success');
         } catch (e) {
             Components.showToast('❌ Error actualizando bloqueo: ' + e.message, 'danger');
         }
@@ -1421,18 +1335,16 @@ window.DashboardModule = (() => {
             Components.showToast('Solo el Administrador puede publicar actualizaciones.', 'danger');
             return;
         }
-        let minWeb = (document.getElementById('vcMinWeb')?.value || '').replace(/^v/i, '').trim();
-        let minAndroid = (document.getElementById('vcMinAndroid')?.value || '').replace(/^v/i, '').trim();
-        const androidUrl = (document.getElementById('vcAndroidUrl')?.value || '').trim() || 'https://play.google.com/apps/internaltest/4700301112954605643';
+        const minWeb = (document.getElementById('vcMinWeb')?.value || '').replace(/^v/i, '').trim();
+        const minAndroid = (document.getElementById('vcMinAndroid')?.value || '').replace(/^v/i, '').trim();
+        const androidUrl = (document.getElementById('vcAndroidUrl')?.value || '').trim() || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app';
         const updateMsg = (document.getElementById('vcUpdateMessage')?.value || '').trim();
         const forceEl = document.getElementById('vcForceUpdate');
         const forceUpdate = forceEl ? !!forceEl.checked : false;
-        const autoFollowEl = document.getElementById('vcAutoFollow');
-        const autoFollow = autoFollowEl ? !!autoFollowEl.checked : true;
 
         const semverRegex = /^\d+\.\d+\.\d+$/;
         if (!semverRegex.test(minWeb) || !semverRegex.test(minAndroid)) {
-            Components.showToast('⚠️ Usá formato de versión válido X.Y.Z', 'warning');
+            Components.showToast('⚠️ Usá formato de versión válido X.Y.Z (ej: 1.2.245)', 'warning');
             return;
         }
         if (forceUpdate && !updateMsg) {
@@ -1444,66 +1356,35 @@ window.DashboardModule = (() => {
         if (btn) { btn.disabled = true; btn.textContent = '⏳ Guardando...'; }
 
         try {
-            const srvOrigin = (window.location.protocol === 'file:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-                ? 'https://fleetadmin-web-nueva.onrender.com'
-                : window.location.origin;
-            let inferredCode = forceUpdate ? _resolveAndroidMinVersionCode(minAndroid) : 53;
-            let savedViaServer = false;
-            try {
-                const res = await fetch(`${srvOrigin}/api/admin/version-control`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        min_version_web: minWeb,
-                        min_version_android: minAndroid,
-                        android_update_url: androidUrl,
-                        update_message: updateMsg,
-                        force_update: forceUpdate,
-                        auto_follow_latest: autoFollow,
-                        updated_by: Auth.getUserName() || 'OwnerAdmin'
-                    })
-                });
-                const json = await res.json();
-                if (res.ok && json && json.ok && json.config) {
-                    savedViaServer = true;
-                    minWeb = json.config.min_version_web || minWeb;
-                    minAndroid = json.config.min_version_android || minAndroid;
-                    inferredCode = json.config.min_version_code_android || inferredCode;
-                }
-            } catch (_) {}
-
-            if (!savedViaServer) {
-                if (typeof firebaseDB === 'undefined') {
-                    throw new Error('Firebase no conectado');
-                }
-                const payload = {
-                    min_version_web: minWeb,
-                    min_version_android: minAndroid,
-                    min_version_code_android: inferredCode,
-                    min_version_code_for_name: minAndroid,
-                    auto_follow_latest: autoFollow,
-                    update_message: updateMsg,
-                    android_update_url: androidUrl,
-                    force_update: forceUpdate,
-                    force_update_android: forceUpdate,
-                    updated_at: new Date().toISOString(),
-                    updated_by: Auth.getUserName() || 'OwnerAdmin'
-                };
-                await firebaseDB.ref('app_config/version_control').set(payload);
-                await firebaseDB.ref('global_settings/min_version').update({
-                    minVersionCode: inferredCode,
-                    minVersionName: minAndroid,
-                    playStoreUrl: androidUrl,
-                    updatedAt: payload.updated_at
-                }).catch(() => {});
+            if (typeof firebaseDB === 'undefined') {
+                throw new Error('Firebase no conectado');
             }
+            const payload = {
+                min_version_web: minWeb,
+                min_version_android: minAndroid,
+                update_message: updateMsg,
+                android_update_url: androidUrl,
+                force_update: forceUpdate,
+                force_update_android: forceUpdate,
+                updated_at: new Date().toISOString(),
+                updated_by: Auth.getUserName() || 'OwnerAdmin'
+            };
+            await firebaseDB.ref('app_config/version_control').set(payload);
 
-            if (document.getElementById('vcMinWeb')) document.getElementById('vcMinWeb').value = minWeb;
-            if (document.getElementById('vcMinAndroid')) document.getElementById('vcMinAndroid').value = minAndroid;
+            // Mantener sincronizado también global_settings/min_version por compatibilidad con v1.2.244 o anteriores
+            const patchNum = parseInt(minAndroid.split('.')[2] || '0', 10);
+            const inferredCode = (forceUpdate && patchNum >= 240) ? (patchNum - 76) : 53;
+            await firebaseDB.ref('global_settings/min_version').update({
+                minVersionCode: inferredCode,
+                minVersionName: minAndroid,
+                playStoreUrl: androidUrl,
+                updatedAt: new Date().toISOString()
+            }).catch(() => {});
+
             Components.showToast(
                 forceUpdate
-                    ? `🚀 Actualización Obligatoria Web v${minWeb} / Android v${minAndroid} (c${inferredCode}) disparada a toda la flota`
-                    : '💾 Configuración guardada (Bloqueo Obligatorio apagado)',
+                    ? `🚀 Actualización Obligatoria v${minWeb} / v${minAndroid} disparada a toda la flota`
+                    : '💾 Configuración guardada (Play Store Obligatorio apagado)',
                 forceUpdate ? 'success' : 'info'
             );
         } catch (e) {
@@ -1607,54 +1488,6 @@ window.DashboardModule = (() => {
             Components.showToast('❌ Error enviando orden de reinicio: ' + e.message, 'danger');
         } finally {
             if (btn) { btn.disabled = false; btn.textContent = '🔄 Reiniciar App'; }
-        }
-    }
-
-    async function sendUpdateLinkWhatsApp() {
-        if (!Auth.isOwner()) {
-            Components.showToast('Solo el Administrador puede enviar enlaces de actualización.', 'danger');
-            return;
-        }
-        const sel = document.getElementById('dashRestartDriverSelect');
-        const targetId = sel ? sel.value : '';
-        if (!targetId) {
-            Components.showToast('⚠️ Elegí primero un usuario específico o "Todos" de la lista', 'warning');
-            return;
-        }
-        const opt = sel.options[sel.selectedIndex];
-        const targetName = opt?.getAttribute('data-name') || opt?.textContent || targetId;
-        const customUrl = (document.getElementById('vcAndroidUrl')?.value || '').trim();
-        const confirmMsg = targetId === 'all'
-            ? '¿Enviar el enlace oficial de actualización por WhatsApp a TODOS los choferes con número cargado?'
-            : `¿Enviar el enlace oficial de actualización por WhatsApp a "${targetName}"?`;
-        if (!confirm(confirmMsg)) return;
-
-        const btn = document.getElementById('btnDashSendUpdateLink');
-        if (btn) { btn.disabled = true; btn.textContent = '⏳ Enviando WhatsApp...'; }
-        try {
-            const fleetId = Auth.getFleetId() || '-OnPd8HaV1VZWBnYQQX7';
-            const serverOrigin = (window.location.protocol === 'file:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-                ? 'https://fleetadmin-web-nueva.onrender.com'
-                : window.location.origin;
-            const resp = await fetch(`${serverOrigin}/api/bot/send-update-link`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ driverId: targetId, driverName: targetName, fleetId, updateUrl: customUrl })
-            });
-            const json = await resp.json();
-            if (resp.ok && json && json.ok && json.sent && json.sent.length > 0) {
-                const who = json.sent.map(x => `${x.name} (${x.phone})`).join(', ');
-                Components.showToast(`📲 Link enviado por WhatsApp a: ${who}`, 'success');
-            } else {
-                const msg = (json && json.missingPhone && json.missingPhone.length)
-                    ? `Sin número de WhatsApp en Firebase para: ${json.missingPhone.join(', ')}`
-                    : ((json && json.error) || 'No se pudo enviar por WhatsApp');
-                Components.showToast(`⚠️ ${msg}`, 'warning');
-            }
-        } catch (e) {
-            Components.showToast('❌ Error de conexión al enviar WhatsApp: ' + e.message, 'danger');
-        } finally {
-            if (btn) { btn.disabled = false; btn.textContent = '📲 Enviar Link x WhatsApp'; }
         }
     }
 
@@ -1863,5 +1696,5 @@ window.DashboardModule = (() => {
         reader.readAsDataURL(file);
     }
 
-    return { render, showUsers, addUser, saveNewUser, editUser, saveEditUser, changeUserPhoto, saveUserPhoto, deleteUser, confirmDeleteUser, saveAnnouncement, saveAnnouncementOwner, bumpVersionInput, previewForceUpdate, publishVersionControl, togglePlayStoreForceUpdate, restartSpecificDriverApp, sendUpdateLinkWhatsApp, showGlobalUsers, filterGlobalUsers, renderGlobalUsersList, handleLicensePhoto };
+    return { render, showUsers, addUser, saveNewUser, editUser, saveEditUser, changeUserPhoto, saveUserPhoto, deleteUser, confirmDeleteUser, saveAnnouncement, saveAnnouncementOwner, bumpVersionInput, previewForceUpdate, publishVersionControl, togglePlayStoreForceUpdate, restartSpecificDriverApp, showGlobalUsers, filterGlobalUsers, renderGlobalUsersList, handleLicensePhoto };
 })();

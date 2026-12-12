@@ -33,8 +33,6 @@ app.use((req, res, next) => {
 
 const fs = require('fs');
 const { buildVersionManifest, writeVersionFiles } = require('./scripts/generate-version');
-const DEFAULT_ANDROID_UPDATE_URL = 'https://play.google.com/apps/internaltest/4700301112954605643';
-const PLAY_STORE_PROD_URL = 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app';
 
 // Generar version.json al arrancar el servidor para reflejar el despliegue en vivo
 let _liveVersionManifest = null;
@@ -259,17 +257,13 @@ app.get('/qr', async (req, res) => {
             console.warn('⚠️ [QR-ENDPOINT] Error leyendo bot:', bErr.message);
         }
 
-        const liveWebDefault = (_liveVersionManifest && _liveVersionManifest.version) ? String(_liveVersionManifest.version) : '1.2.258';
-        const liveAndroidDefault = (_liveVersionManifest && _liveVersionManifest.androidVersion) ? String(_liveVersionManifest.androidVersion) : liveWebDefault;
-        const liveAndroidCodeDefault = (_liveVersionManifest && _liveVersionManifest.androidVersionCode) ? Number(_liveVersionManifest.androidVersionCode) : 0;
         let qrUrl = diag.lastQr || null;
         let versionControl = {
-            min_version_web: liveWebDefault,
-            min_version_android: liveAndroidDefault,
-            update_message: 'Actualización obligatoria requerida: mejoras críticas de seguridad, rastreo GPS en tiempo real y validación de turnos.',
-            android_update_url: DEFAULT_ANDROID_UPDATE_URL,
-            force_update: false,
-            auto_follow_latest: true
+            min_version_web: '1.2.251',
+            min_version_android: '1.2.245',
+            update_message: 'Mejoras críticas de rendimiento, rastreo GPS en tiempo real y estabilidad general.',
+            android_update_url: 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app',
+            force_update: false
         };
         let restartDriversList = [];
 
@@ -365,12 +359,11 @@ app.get('/qr', async (req, res) => {
             return '<option value="' + safeId + '" data-name="' + safeName + '">' + (d.inShift ? '🟢 ' : '⚪ ') + safeName + ' (' + statusText + verText + ')</option>';
         }).join('');
 
-        const vcAutoFollowEnabled = versionControl.auto_follow_latest !== false;
-        const vcMinWebSafe = String((vcAutoFollowEnabled ? maxSemver(versionControl.min_version_web, liveWebDefault) : versionControl.min_version_web) || liveWebDefault).replace(/"/g, '&quot;');
-        const vcMinAndroidSafe = String((vcAutoFollowEnabled ? maxSemver(versionControl.min_version_android, liveAndroidDefault) : versionControl.min_version_android) || liveAndroidDefault).replace(/"/g, '&quot;');
-        const vcUrlSafe = String(versionControl.android_update_url || DEFAULT_ANDROID_UPDATE_URL).replace(/"/g, '&quot;');
+        const vcMinWebSafe = String(versionControl.min_version_web || '1.2.245').replace(/"/g, '&quot;');
+        const vcMinAndroidSafe = String(versionControl.min_version_android || '1.2.245').replace(/"/g, '&quot;');
+        const vcUrlSafe = String(versionControl.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app').replace(/"/g, '&quot;');
         const vcMsgSafe = String(versionControl.update_message || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-        const vcForceEnabled = versionControl.force_update === true;
+        const vcForceEnabled = versionControl.force_update !== false;
 
         const isSentinelActive = botConfig.sentinel_enabled !== false;
         const maxRepeats = botConfig.max_alert_repeats || 2;
@@ -932,9 +925,6 @@ app.get('/qr', async (req, res) => {
                     <button id="btnRestartDriverApps" class="btn btn-blue" onclick="restartDriverApps()">
                         🔄 Reiniciar App Seleccionada
                     </button>
-                    <button id="btnSendUpdateLinkQr" class="btn btn-emerald" onclick="sendUpdateLinkWhatsApp()">
-                        📲 Enviar Link x WhatsApp
-                    </button>
                 </div>
                 <div id="restartAckStatusBox" style="display:none; margin-top:10px; padding:10px 12px; border-radius:10px; font-size:13px; font-weight:700; border:1px solid #334155; background:#0f172a; color:#e2e8f0; line-height:1.45;"></div>
             </div>
@@ -953,50 +943,37 @@ app.get('/qr', async (req, res) => {
         <!-- 2B. ACTUALIZACIÓN OBLIGATORIA (FORCE UPDATE WEB & ANDROID) -->
         <div class="card">
             <div class="card-header">
-                <span class="card-title">🚀 Control de Actualización Obligatoria (Automático)</span>
+                <span class="card-title">🚀 Control de Actualización Obligatoria (Play Store)</span>
                 <span id="qrVcStatusBadge" class="badge ${vcForceEnabled ? 'badge-wait' : 'badge-paused'}">
-                    ${vcForceEnabled ? '🔒 BLOQUEO ACTIVO: ON' : '✅ BLOQUEO DESACTIVADO: OFF'}
+                    ${vcForceEnabled ? '🔒 EXIGIENDO PLAY STORE: ON' : '✅ BLOQUEO DESACTIVADO: OFF'}
                 </span>
             </div>
-            <p style="text-align:left; color:#94a3b8; font-size:13px; margin-bottom:10px; line-height:1.5;">
-                Cada vez que publicás una nueva versión, podés exigir automáticamente la última compilación sin dejar abrir la app hasta actualizar.
+            <p style="text-align:left; color:#94a3b8; font-size:13px; margin-bottom:12px; line-height:1.5;">
+                Los usuarios que entren por navegador Web se actualizan solos sin ver bloqueo de Play Store. Usá el botón rápido de emergencia para activar o apagar al instante el bloqueo obligatorio en Android Nativo.
             </p>
-            <div style="background:rgba(15,23,42,0.6); border:1px solid #334155; border-radius:10px; padding:10px 12px; margin-bottom:12px; font-size:12.5px; color:#cbd5e1;">
-                📦 <strong>Última versión publicada detectada:</strong> Web <code>v${liveWebDefault}</code> · Android <code>v${liveAndroidDefault}</code>${liveAndroidCodeDefault ? ` (code ${liveAndroidCodeDefault})` : ''}
-            </div>
             <div style="margin-bottom:14px;">
                 <button id="btnTogglePlayForceQr"
                         type="button"
                         class="btn ${vcForceEnabled ? 'btn-rose' : 'btn-emerald'}"
                         style="width:100%; min-height:46px; font-weight:800;"
                         onclick="togglePlayStoreForceUpdate()">
-                    ${vcForceEnabled ? '🔓 Exigir Última Versión al Abrir: ON (Tocar para APAGAR)' : '🔒 Exigir Última Versión al Abrir: OFF (Tocar para ACTIVAR)'}
+                    ${vcForceEnabled ? '🔓 Exigir Actualización Obligatoria de Play Store: ON (Tocar para APAGAR y destrabar)' : '🔒 Exigir Actualización Obligatoria de Play Store: OFF (Tocar para ACTIVAR)'}
                 </button>
-            </div>
-            <div style="margin-bottom:12px;">
-                <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px; font-weight:700; color:#facc15;">
-                    <input type="checkbox" id="qrVcAutoFollow" ${vcAutoFollowEnabled ? 'checked' : ''} onchange="if(this.checked){ document.getElementById('qrVcMinWeb').value='${liveWebDefault}'; document.getElementById('qrVcMinAndroid').value='${liveAndroidDefault}'; }" style="width:18px; height:18px; accent-color:#facc15;" />
-                    ⚡ Actualizar bloqueo automáticamente con cada nueva versión que publique
-                </label>
             </div>
             <div class="grid-2" style="margin-bottom:12px;">
                 <div class="form-group">
                     <label class="form-label">Versión mínima Web / PWA:</label>
-                    <input type="text" id="qrVcMinWeb" class="form-control" value="${vcMinWebSafe}" placeholder="${liveWebDefault}" />
+                    <input type="text" id="qrVcMinWeb" class="form-control" value="${vcMinWebSafe}" placeholder="1.2.251" />
                 </div>
                 <div class="form-group">
                     <label class="form-label">Versión mínima Android (min_version_android):</label>
-                    <input type="text" id="qrVcMinAndroid" class="form-control" value="${vcMinAndroidSafe}" placeholder="${liveAndroidDefault}" />
-                    <p class="form-hint" style="margin-top:4px;">Con el modo automático encendido, este número sube solo cada vez que publicás una nueva versión.</p>
+                    <input type="text" id="qrVcMinAndroid" class="form-control" value="${vcMinAndroidSafe}" placeholder="1.2.245" />
+                    <p class="form-hint" style="margin-top:4px;">No sube solo: cambiá este valor únicamente cuando Google Play apruebe la nueva versión.</p>
                 </div>
             </div>
             <div class="form-group" style="margin-bottom:12px;">
-                <label class="form-label">URL de actualización Android (Prueba Interna / Play Store):</label>
+                <label class="form-label">URL de actualización Android (Play Store / APK):</label>
                 <input type="text" id="qrVcAndroidUrl" class="form-control" value="${vcUrlSafe}" />
-                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
-                    <button type="button" class="btn btn-sm btn-secondary" onclick="document.getElementById('qrVcAndroidUrl').value='${DEFAULT_ANDROID_UPDATE_URL}';">🧪 Prueba Interna</button>
-                    <button type="button" class="btn btn-sm btn-secondary" onclick="document.getElementById('qrVcAndroidUrl').value='${PLAY_STORE_PROD_URL}';">🏪 Play Store Producción</button>
-                </div>
             </div>
             <div class="form-group" style="margin-bottom:14px;">
                 <label class="form-label">Mensaje de novedades para el chofer:</label>
@@ -1005,10 +982,10 @@ app.get('/qr', async (req, res) => {
             <div class="vc-footer-stack" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px;">
                 <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px; font-weight:600; color:#cbd5e1;">
                     <input type="checkbox" id="qrVcForce" ${vcForceEnabled ? 'checked' : ''} style="width:18px; height:18px; accent-color:#f59e0b;" />
-                    Exigir actualización obligatoria al abrir la app (ON / OFF)
+                    Exigir Actualización Obligatoria de Play Store (ON / OFF)
                 </label>
                 <button id="btnPublishVcQr" class="btn btn-amber" onclick="publishVersionControlQr()">
-                    💾 Guardar Configuración
+                    💾 Guardar Versión / Publicar
                 </button>
             </div>
         </div>
@@ -1566,53 +1543,11 @@ app.get('/qr', async (req, res) => {
             }
         }
 
-        async function sendUpdateLinkWhatsApp() {
-            const sel = document.getElementById('restartDriverSelect');
-            const targetId = sel ? sel.value : '';
-            if (!targetId) {
-                showToast('⚠️ Elegí primero un usuario específico o "Todos" de la lista', true);
-                return;
-            }
-            const opt = sel.options[sel.selectedIndex];
-            const targetName = (opt && opt.getAttribute('data-name')) || (opt ? opt.textContent : targetId);
-            const customUrl = (document.getElementById('qrVcAndroidUrl')?.value || '').trim();
-            const confirmMsg = targetId === 'all'
-                ? '¿Enviar el enlace oficial de actualización por WhatsApp a TODOS los choferes con número cargado?'
-                : ('¿Enviar el enlace oficial de actualización por WhatsApp a "' + targetName + '"?');
-            if (!confirm(confirmMsg)) return;
-
-            const btn = document.getElementById('btnSendUpdateLinkQr');
-            if (btn) { btn.disabled = true; btn.textContent = '⏳ Enviando WhatsApp...'; }
-            try {
-                const res = await fetch('/api/bot/send-update-link', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ driverId: targetId, driverName: targetName, updateUrl: customUrl })
-                });
-                const data = await res.json();
-                if (data.ok && data.sent && data.sent.length > 0) {
-                    const names = data.sent.map(x => x.name + ' (' + x.phone + ')').join(', ');
-                    showToast('📲 Link enviado por WhatsApp a: ' + names);
-                } else {
-                    const msg = (data.missingPhone && data.missingPhone.length)
-                        ? ('Sin teléfono cargado en Firebase para: ' + data.missingPhone.join(', '))
-                        : (data.error || 'No se pudo enviar por WhatsApp');
-                    showToast('⚠️ ' + msg, true);
-                }
-            } catch (e) {
-                showToast('Error de conexión al enviar WhatsApp', true);
-            } finally {
-                if (btn) { btn.disabled = false; btn.textContent = '📲 Enviar Link x WhatsApp'; }
-            }
-        }
-
         async function togglePlayStoreForceUpdate() {
             const cb = document.getElementById('qrVcForce');
             const nextState = cb ? !cb.checked : false;
-            const autoFollowEl = document.getElementById('qrVcAutoFollow');
-            const auto_follow_latest = autoFollowEl ? !!autoFollowEl.checked : true;
-            const min_version_android = (document.getElementById('qrVcMinAndroid')?.value || '${liveAndroidDefault}').replace(/^v/i, '').trim();
-            const min_version_web = (document.getElementById('qrVcMinWeb')?.value || '${liveWebDefault}').replace(/^v/i, '').trim();
+            const min_version_android = (document.getElementById('qrVcMinAndroid')?.value || '1.2.245').replace(/^v/i, '').trim();
+            const min_version_web = (document.getElementById('qrVcMinWeb')?.value || '').replace(/^v/i, '').trim();
             const btn = document.getElementById('btnTogglePlayForceQr');
             if (btn) { btn.disabled = true; btn.textContent = '⏳ Aplicando cambio en tiempo real...'; }
             try {
@@ -1621,7 +1556,6 @@ app.get('/qr', async (req, res) => {
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         force_update: nextState,
-                        auto_follow_latest,
                         min_version_android,
                         ...(min_version_web ? { min_version_web } : {}),
                         updated_by: 'qr_emergency_toggle'
@@ -1630,22 +1564,18 @@ app.get('/qr', async (req, res) => {
                 const data = await res.json();
                 if (data && data.ok) {
                     if (cb) cb.checked = nextState;
-                    const cfg = data.config || {};
-                    const activeVer = cfg.min_version_android || min_version_android;
-                    if (document.getElementById('qrVcMinAndroid')) document.getElementById('qrVcMinAndroid').value = activeVer;
-                    if (document.getElementById('qrVcMinWeb') && cfg.min_version_web) document.getElementById('qrVcMinWeb').value = cfg.min_version_web;
                     const badge = document.getElementById('qrVcStatusBadge');
                     if (badge) {
                         badge.className = 'badge ' + (nextState ? 'badge-wait' : 'badge-paused');
-                        badge.textContent = nextState ? '🔒 BLOQUEO ACTIVO: ON' : '✅ BLOQUEO DESACTIVADO: OFF';
+                        badge.textContent = nextState ? '🔒 EXIGIENDO PLAY STORE: ON' : '✅ BLOQUEO DESACTIVADO: OFF';
                     }
                     if (btn) {
                         btn.className = 'btn ' + (nextState ? 'btn-rose' : 'btn-emerald');
                         btn.textContent = nextState
-                            ? '🔓 Exigir Última Versión al Abrir: ON (Tocar para APAGAR)'
-                            : '🔒 Exigir Última Versión al Abrir: OFF (Tocar para ACTIVAR)';
+                            ? '🔓 Exigir Actualización Obligatoria de Play Store: ON (Tocar para APAGAR y destrabar)'
+                            : '🔒 Exigir Actualización Obligatoria de Play Store: OFF (Tocar para ACTIVAR)';
                     }
-                    showToast(nextState ? '🔒 Bloqueo obligatorio ACTIVADO (mín v' + activeVer + ')' : '✅ Bloqueo obligatorio APAGADO — usuarios destrabados');
+                    showToast(nextState ? '🔒 Exigir Play Store ACTIVADO (v' + min_version_android + ')' : '✅ Bloqueo de Play Store APAGADO — usuarios destrabados');
                 } else {
                     showToast('Error: ' + ((data && data.error) || 'No se pudo cambiar el estado'), true);
                 }
@@ -1662,8 +1592,6 @@ app.get('/qr', async (req, res) => {
             const android_update_url = (document.getElementById('qrVcAndroidUrl')?.value || '').trim();
             const update_message = (document.getElementById('qrVcMessage')?.value || '').trim();
             const force_update = !!document.getElementById('qrVcForce')?.checked;
-            const autoFollowEl = document.getElementById('qrVcAutoFollow');
-            const auto_follow_latest = autoFollowEl ? !!autoFollowEl.checked : true;
 
             if (!min_version_web || !min_version_android) {
                 showToast('Ingresá versiones válidas para Web y Android', true);
@@ -1680,8 +1608,7 @@ app.get('/qr', async (req, res) => {
                         min_version_android,
                         android_update_url,
                         update_message,
-                        force_update,
-                        auto_follow_latest
+                        force_update
                     })
                 });
                 const data = await res.json();
@@ -1694,7 +1621,7 @@ app.get('/qr', async (req, res) => {
             } catch(e) {
                 showToast('Error de conexión al guardar versión', true);
             } finally {
-                if (btn) { btn.disabled = false; btn.textContent = '💾 Guardar Configuración'; }
+                if (btn) { btn.disabled = false; btn.textContent = '💾 Guardar Versión / Publicar'; }
             }
         }
 
@@ -2063,9 +1990,9 @@ app.post('/api/bot/restart-driver-apps', async (req, res) => {
             clearCache: true,
             forceUpdateCheck: true,
             force_update: vcVal.force_update === true,
-            min_version_web: vcVal.min_version_web || '1.2.258',
+            min_version_web: vcVal.min_version_web || '1.2.260',
             min_version_android: vcVal.min_version_android || '1.2.245',
-            android_update_url: vcVal.android_update_url || DEFAULT_ANDROID_UPDATE_URL,
+            android_update_url: vcVal.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app',
             update_message: vcVal.update_message || 'Actualización obligatoria enviada por el Administrador.',
             requestedBy: (req.body && req.body.requestedBy) || 'admin_qr_panel'
         };
@@ -2705,7 +2632,7 @@ app.post('/api/bot/flush', (req, res) => {
 // ============================================
 app.post('/api/driver/speed-infraction', async (req, res) => {
     try {
-        const { driver_id, driverName, radarId, radarName, radarAddress, radarLimit, speed, lat, lng } = req.body;
+        const { driver_id, driverName, radarId, radarName, radarAddress, radarLimit, speed } = req.body;
         if (!driver_id) {
             return res.status(400).json({ ok: false, error: 'driver_id is required' });
         }
@@ -2719,15 +2646,11 @@ app.post('/api/driver/speed-infraction', async (req, res) => {
             radar = allRadars.find(r => r.name.toLowerCase() === radarName.toLowerCase());
         }
         if (!radar) {
-            const parsedLim = Number(radarLimit) || 40;
             radar = {
                 id: radarId || 'radar_custom',
                 name: radarName || 'Fotomulta',
                 address: radarAddress || radarName || 'Rosario',
-                limit: parsedLim,
-                maxSpeed: parsedLim,
-                lat: lat ?? null,
-                lng: lng ?? null
+                limit: radarLimit || 40
             };
         }
 
@@ -2736,9 +2659,7 @@ app.post('/api/driver/speed-infraction', async (req, res) => {
             driverName: driverName,
             radar: radar,
             speed: parseFloat(speed) || 0,
-            source: 'client_copilot',
-            lat: lat ?? radar.lat ?? null,
-            lng: lng ?? radar.lng ?? null
+            source: 'client_copilot'
         });
 
         res.json(result);
@@ -2748,141 +2669,17 @@ app.post('/api/driver/speed-infraction', async (req, res) => {
     }
 });
 
-// Endpoint de prueba manual para enviar reporte de fotomulta por WhatsApp
+// Endpoint de prueba manual para enviar reporte de fotomulta al grupo Trabajo
 app.post('/api/bot/test-speed-infraction', async (req, res) => {
     try {
-        const { driverName, vehicleName, radarIndex, speed, isSpecialMonitoring, sendToTrabajoGroup, sendToAdminDirect } = req.body || {};
+        const { driverName, vehicleName, radarIndex, speed } = req.body;
         const result = await SpeedInfractions.testInfraction(
-            driverName || 'Nicolas',
-            vehicleName || 'Chevrolet Prisma LTZ (03) — AB301IT',
-            radarIndex !== undefined ? parseInt(radarIndex, 10) : 0,
-            speed !== undefined ? parseFloat(speed) : 58,
-            {
-                isSpecialMonitoring,
-                sendToTrabajoGroup,
-                sendToAdminDirect
-            }
+            driverName || 'Pablo',
+            vehicleName || 'Chevrolet Cobalt LT (01)',
+            radarIndex !== undefined ? parseInt(radarIndex) : 0,
+            speed !== undefined ? parseFloat(speed) : 58
         );
-        res.json({ ok: result?.success === true, result });
-    } catch (e) {
-        res.status(500).json({ ok: false, error: e.message });
-    }
-});
-
-// ============================================
-// Seguimiento Especial de Choferes y Destinos de Fotomultas (Web + Android)
-// ============================================
-app.get('/api/admin/special-monitoring', async (req, res) => {
-    try {
-        const fleetId = String(req.query.fleetId || '-OnPd8HaV1VZWBnYQQX7').trim();
-        const db = (typeof WhatsappBot !== 'undefined' && typeof WhatsappBot.getDb === 'function') ? WhatsappBot.getDb() : null;
-        let drivers = SpeedInfractions.getSpecialMonitoringDrivers();
-        let settings = SpeedInfractions.getInfractionAlertSettings();
-        let recentInfractions = [];
-        let recentLogs = [];
-        let fleetDrivers = [];
-
-        if (db) {
-            const [infSnap, logSnap, usersSnap, posSnap, smSnap, cfgSnap] = await Promise.all([
-                db.ref('speed_infractions').limitToLast(30).once('value').catch(() => null),
-                db.ref(`fleets/${fleetId}/special_monitoring_logs`).limitToLast(40).once('value').catch(() => null),
-                db.ref(`fleets/${fleetId}/users`).once('value').catch(() => null),
-                db.ref('driver_positions').once('value').catch(() => null),
-                db.ref('app_config/special_monitoring/drivers').once('value').catch(() => null),
-                db.ref('app_config/infraction_alerts').once('value').catch(() => null)
-            ]);
-            if (smSnap && smSnap.val()) drivers = smSnap.val();
-            if (cfgSnap && cfgSnap.val()) settings = cfgSnap.val();
-
-            const infObj = (infSnap && infSnap.val()) || {};
-            recentInfractions = Object.entries(infObj)
-                .map(([id, v]) => ({ id, ...v }))
-                .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
-                .slice(0, 25);
-
-            const logObj = (logSnap && logSnap.val()) || {};
-            recentLogs = Object.entries(logObj)
-                .map(([id, v]) => ({ id, ...v }))
-                .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
-                .slice(0, 35);
-
-            const usersObj = (usersSnap && usersSnap.val()) || {};
-            const posObj = (posSnap && posSnap.val()) || {};
-            const seen = new Set();
-            for (const [uid, u] of Object.entries(usersObj)) {
-                if (!u || !u.name) continue;
-                const role = String(u.role || 'driver').toLowerCase();
-                if (role !== 'driver' && role !== 'conductor' && !u.esChofer) continue;
-                const canonicalId = String(u.globalId || u.id || uid);
-                if (seen.has(canonicalId)) continue;
-                seen.add(canonicalId);
-                const pos = posObj[canonicalId] || posObj[uid] || null;
-                fleetDrivers.push({
-                    driverId: canonicalId,
-                    altIds: uid !== canonicalId ? [uid] : [],
-                    driverName: String(u.name).trim(),
-                    inShift: Boolean(pos && pos.shift_status === 'IN_PROGRESS'),
-                    lastSpeed: pos ? Math.round(Number(pos.speed) || 0) : 0,
-                    lastLat: pos ? pos.lat : null,
-                    lastLng: pos ? pos.lng : null,
-                    status: pos ? pos.status : 'offline'
-                });
-            }
-            fleetDrivers.sort((a, b) => Number(b.inShift) - Number(a.inShift) || a.driverName.localeCompare(b.driverName));
-        }
-
-        return _sendNoCacheJson(res, {
-            ok: true,
-            drivers,
-            settings,
-            fleetDrivers,
-            recentInfractions,
-            recentLogs,
-            trabajoGroupJid: SpeedInfractions.getTrabajoGroupJid()
-        });
-    } catch (e) {
-        console.error('❌ Error en GET /api/admin/special-monitoring:', e.message);
-        res.status(500).json({ ok: false, error: e.message });
-    }
-});
-
-app.post('/api/admin/special-monitoring/driver', async (req, res) => {
-    try {
-        const body = req.body || {};
-        if (!body.driverId) {
-            return res.status(400).json({ ok: false, error: 'driverId requerido' });
-        }
-        const saved = await SpeedInfractions.upsertSpecialMonitoringDriver(body);
-        return _sendNoCacheJson(res, { ok: true, driver: saved });
-    } catch (e) {
-        console.error('❌ Error en POST /api/admin/special-monitoring/driver:', e.message);
-        res.status(500).json({ ok: false, error: e.message });
-    }
-});
-
-app.post('/api/admin/special-monitoring/settings', async (req, res) => {
-    try {
-        const saved = await SpeedInfractions.updateInfractionAlertSettings(req.body || {});
-        return _sendNoCacheJson(res, { ok: true, settings: saved });
-    } catch (e) {
-        console.error('❌ Error en POST /api/admin/special-monitoring/settings:', e.message);
-        res.status(500).json({ ok: false, error: e.message });
-    }
-});
-
-app.post('/api/admin/special-monitoring/test', async (req, res) => {
-    try {
-        const body = req.body || {};
-        const driverName = body.driverName || 'Nicolas';
-        const vehicleName = body.vehicleName || 'Chevrolet Prisma LTZ (03) — AB301IT';
-        const speed = body.speed !== undefined ? parseFloat(body.speed) : 58;
-        const result = await SpeedInfractions.testInfraction(driverName, vehicleName, 0, speed, {
-            driverId: body.driverId || '-P7Omnl_nY28vZ2Lu15y',
-            isSpecialMonitoring: body.isSpecialMonitoring !== false,
-            sendToTrabajoGroup: body.sendToTrabajoGroup,
-            sendToAdminDirect: body.sendToAdminDirect
-        });
-        return _sendNoCacheJson(res, { ok: result?.success === true, result });
+        res.json({ ok: true, result });
     } catch (e) {
         res.status(500).json({ ok: false, error: e.message });
     }
@@ -3104,148 +2901,17 @@ app.post('/api/bot/pending-payments/reject', async (req, res) => {
 // In-App Update: Version Control Endpoints
 // ============================================
 
-const ANDROID_VERSION_CODE_MAP = {
-    '1.2.161': 69,
-    '1.2.182': 90,
-    '1.2.228': 152,
-    '1.2.237': 161,
-    '1.2.238': 162,
-    '1.2.240': 164,
-    '1.2.241': 165,
-    '1.2.243': 167,
-    '1.2.244': 168,
-    '1.2.245': 169,
-    '1.2.246': 170,
-    '1.2.247': 171,
-    '1.2.248': 172,
-    '1.2.249': 173,
-    '1.2.250': 174,
-    '1.2.251': 175,
-    '1.2.253': 176,
-    '1.2.254': 177,
-    '1.2.255': 178,
-    '1.2.258': 180,
-    '1.2.259': 182
-};
-
-function compareSemver(v1, v2) {
-    const parse = (v) => String(v || '0.0.0').replace(/^v/i, '').trim().split('.').map(n => parseInt(n, 10) || 0);
-    const a = parse(v1);
-    const b = parse(v2);
-    const len = Math.max(a.length, b.length, 3);
-    for (let i = 0; i < len; i++) {
-        const na = a[i] || 0;
-        const nb = b[i] || 0;
-        if (na < nb) return -1;
-        if (na > nb) return 1;
-    }
-    return 0;
-}
-
-function maxSemver(v1, v2) {
-    const a = String(v1 || '').replace(/^v/i, '').trim();
-    const b = String(v2 || '').replace(/^v/i, '').trim();
-    if (!a) return b;
-    if (!b) return a;
-    return compareSemver(a, b) >= 0 ? a : b;
-}
-
-function _getLivePublishedVersions() {
-    const manifest = _liveVersionManifest || buildVersionManifest();
-    const web = String(manifest.version || '1.2.258').replace(/^v/i, '').trim();
-    const android = String(manifest.androidVersion || web).replace(/^v/i, '').trim();
-    const androidCode = Number(manifest.androidVersionCode || 0);
-    return { web, android, androidCode };
-}
-
-function resolveAndroidMinVersionCode(minVersionAndroid, explicitCode) {
-    const parsedExplicit = parseInt(explicitCode, 10);
-    if (!isNaN(parsedExplicit) && parsedExplicit > 0) {
-        return parsedExplicit;
-    }
-    const cleanVer = String(minVersionAndroid || '').replace(/^v/i, '').trim();
-    if (cleanVer && Object.prototype.hasOwnProperty.call(ANDROID_VERSION_CODE_MAP, cleanVer)) {
-        return ANDROID_VERSION_CODE_MAP[cleanVer];
-    }
-    // Desde v1.2.259 (code 182), el shell Android carga en vivo desde Render (server.url):
-    // no adivinar versionCodes mayores al último AAB compilado real en build.gradle.
-    const live = _getLivePublishedVersions();
-    const parts = cleanVer.split('.').map(n => parseInt(n, 10) || 0);
-    const patchNum = parts[2] || 0;
-    if (parts[0] === 1 && parts[1] === 2) {
-        if (patchNum >= 259) return Math.max(182, live.androidCode || 182);
-        if (patchNum >= 253) return Math.min(patchNum - 77, live.androidCode > 0 ? live.androidCode : (patchNum - 77));
-        if (patchNum >= 240) return patchNum - 76;
-    }
-    return 53;
-}
-
-async function syncAutoVersionControlOnBoot(db) {
-    if (!db) return;
-    try {
-        const snap = await db.ref('app_config/version_control').once('value');
-        const vc = snap.val();
-        if (!vc || vc.force_update !== true) return;
-        const autoFollow = vc.auto_follow_latest !== false;
-        if (!autoFollow) return;
-
-        const live = _getLivePublishedVersions();
-        // Web y Android en vivo (server.url >= 1.2.259) siguen automáticamente la última versión web publicada en Render.
-        // min_version_android (para APKs viejos empaquetados <= 1.2.258) solo sube cuando el admin lo publica
-        // explícitamente (evita bloquear teléfonos en 1.2.258 antes de subir un nuevo AAB a Play Console).
-        const nextWeb = maxSemver(vc.min_version_web, live.web);
-        const nextAndroid = String(vc.min_version_android || live.android).replace(/^v/i, '').trim();
-        const explicitForName = (vc.min_version_code_for_name === nextAndroid) ? vc.min_version_code_android : null;
-        const nextCode = resolveAndroidMinVersionCode(nextAndroid, explicitForName);
-
-        const changed = (nextWeb !== String(vc.min_version_web || ''))
-            || (nextAndroid !== String(vc.min_version_android || ''))
-            || (Number(vc.min_version_code_android || 0) !== nextCode)
-            || (vc.auto_follow_latest === undefined);
-
-        if (!changed) return;
-
-        const nowIso = new Date().toISOString();
-        const patch = {
-            ...vc,
-            min_version_web: nextWeb,
-            min_version_android: nextAndroid,
-            min_version_code_android: nextCode,
-            min_version_code_for_name: nextAndroid,
-            auto_follow_latest: true,
-            force_update: true,
-            force_update_android: true,
-            updated_at: nowIso,
-            updated_by: 'auto_deploy_sync'
-        };
-
-        await db.ref('app_config/version_control').set(patch);
-        await db.ref('global_settings/min_version').update({
-            minVersionCode: nextCode,
-            minVersionName: nextAndroid,
-            playStoreUrl: vc.android_update_url || DEFAULT_ANDROID_UPDATE_URL,
-            updatedAt: nowIso
-        }).catch(() => {});
-
-        console.log(`🚀 [AUTO-VERSION] Sincronizada última versión obligatoria tras despliegue: Web v${nextWeb} | Android v${nextAndroid} (code=${nextCode})`);
-    } catch (e) {
-        console.warn('⚠️ [AUTO-VERSION] No se pudo sincronizar al iniciar:', e.message);
-    }
-}
-
 // Check minimum required versions & live Force Update config
 app.get('/api/version-check', async (req, res) => {
-    const live = _getLivePublishedVersions();
     try {
         const db = WhatsappBot.getDb();
         let minVersionCode = 53;
-        let minVersionName = live.android;
-        let minVersionWeb = live.web;
-        let minVersionAndroid = live.android;
-        let playStoreUrl = DEFAULT_ANDROID_UPDATE_URL;
+        let minVersionName = "1.2.245";
+        let minVersionWeb = "1.2.251";
+        let minVersionAndroid = "1.2.245";
+        let playStoreUrl = "https://play.google.com/store/apps/details?id=com.fleetadminpro.app";
         let updateMessage = "Actualización obligatoria requerida para continuar trabajando.";
         let forceUpdate = false;
-        let autoFollow = true;
 
         if (db) {
             const [legacySnap, vcSnap] = await Promise.all([
@@ -3254,7 +2920,7 @@ app.get('/api/version-check', async (req, res) => {
             ]);
             const legacy = legacySnap.val();
             if (legacy) {
-                if (legacy.minVersionCode) minVersionCode = parseInt(legacy.minVersionCode, 10) || 53;
+                if (legacy.minVersionCode) minVersionCode = parseInt(legacy.minVersionCode);
                 if (legacy.minVersionName) {
                     minVersionName = legacy.minVersionName;
                     minVersionAndroid = legacy.minVersionName;
@@ -3263,28 +2929,25 @@ app.get('/api/version-check', async (req, res) => {
             }
             const vc = vcSnap.val();
             if (vc) {
-                if (vc.min_version_web) minVersionWeb = String(vc.min_version_web).replace(/^v/i, '').trim();
+                if (vc.min_version_web) minVersionWeb = vc.min_version_web;
                 if (vc.min_version_android) {
-                    minVersionAndroid = String(vc.min_version_android).replace(/^v/i, '').trim();
-                    minVersionName = minVersionAndroid;
+                    minVersionAndroid = vc.min_version_android;
+                    minVersionName = vc.min_version_android;
                 }
                 if (vc.android_update_url) playStoreUrl = vc.android_update_url;
                 if (vc.update_message) updateMessage = vc.update_message;
                 if (typeof vc.force_update === 'boolean') forceUpdate = vc.force_update;
-                if (typeof vc.auto_follow_latest === 'boolean') autoFollow = vc.auto_follow_latest;
             }
             if (!forceUpdate) {
                 minVersionCode = 53;
             } else {
-                if (autoFollow) {
-                    minVersionWeb = maxSemver(minVersionWeb, live.web);
-                    minVersionName = minVersionAndroid;
+                const patchNum = parseInt(String(minVersionAndroid || '').split('.')[2] || '0', 10);
+                if (patchNum >= 240) {
+                    minVersionCode = Math.max(minVersionCode, patchNum - 76);
                 }
-                const vcExplicit = (vc && vc.min_version_code_for_name === minVersionAndroid) ? vc.min_version_code_android : null;
-                minVersionCode = resolveAndroidMinVersionCode(minVersionAndroid, vcExplicit);
             }
         }
-        return _sendNoCacheJson(res, {
+        res.json({
             min_required_version_code: minVersionCode,
             min_required_version_name: minVersionName,
             play_store_url: playStoreUrl,
@@ -3292,27 +2955,19 @@ app.get('/api/version-check', async (req, res) => {
             min_version_android: minVersionAndroid,
             android_update_url: playStoreUrl,
             update_message: updateMessage,
-            force_update: forceUpdate,
-            auto_follow_latest: autoFollow,
-            live_web_version: live.web,
-            live_android_version: live.android,
-            live_android_version_code: live.androidCode
+            force_update: forceUpdate
         });
     } catch (e) {
         console.error('⚠️ Error checking version from DB:', e.message);
-        return _sendNoCacheJson(res, {
+        res.json({
             min_required_version_code: 53,
-            min_required_version_name: live.android,
-            play_store_url: DEFAULT_ANDROID_UPDATE_URL,
-            min_version_web: live.web,
-            min_version_android: live.android,
-            android_update_url: DEFAULT_ANDROID_UPDATE_URL,
+            min_required_version_name: "1.2.245",
+            play_store_url: "https://play.google.com/store/apps/details?id=com.fleetadminpro.app",
+            min_version_web: "1.2.251",
+            min_version_android: "1.2.245",
+            android_update_url: "https://play.google.com/store/apps/details?id=com.fleetadminpro.app",
             update_message: "Actualización obligatoria requerida para continuar trabajando.",
-            force_update: false,
-            auto_follow_latest: true,
-            live_web_version: live.web,
-            live_android_version: live.android,
-            live_android_version_code: live.androidCode
+            force_update: false
         });
     }
 });
@@ -3329,34 +2984,19 @@ app.post('/api/admin/version-control', async (req, res) => {
 
         const existingSnap = await db.ref('app_config/version_control').once('value').catch(() => null);
         const existing = (existingSnap && existingSnap.val()) || {};
-        const live = _getLivePublishedVersions();
 
         const body = req.body || {};
-        const autoFollow = typeof body.auto_follow_latest === 'boolean'
-            ? body.auto_follow_latest
-            : (typeof existing.auto_follow_latest === 'boolean' ? existing.auto_follow_latest : true);
-        let minVersionWeb = String(body.min_version_web || existing.min_version_web || live.web).replace(/^v/i, '').trim();
-        let minVersionAndroid = String(body.min_version_android || existing.min_version_android || live.android).replace(/^v/i, '').trim();
-        if (autoFollow) {
-            minVersionWeb = maxSemver(minVersionWeb, live.web);
-            minVersionAndroid = maxSemver(minVersionAndroid, live.android);
-        }
-        const androidUpdateUrl = String(body.android_update_url || existing.android_update_url || DEFAULT_ANDROID_UPDATE_URL).trim();
+        const minVersionWeb = String(body.min_version_web || existing.min_version_web || '1.2.251').replace(/^v/i, '').trim();
+        const minVersionAndroid = String(body.min_version_android || existing.min_version_android || '1.2.245').replace(/^v/i, '').trim();
+        const androidUpdateUrl = String(body.android_update_url || existing.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app').trim();
         const updateMessage = String(body.update_message || existing.update_message || 'Mejoras críticas de rendimiento y rastreo GPS.').trim();
         const forceUpdate = typeof body.force_update === 'boolean'
             ? body.force_update
             : (typeof existing.force_update === 'boolean' ? existing.force_update : false);
 
-        const inferredCode = forceUpdate
-            ? resolveAndroidMinVersionCode(minVersionAndroid, body.min_version_code_android)
-            : 53;
-
         const payload = {
             min_version_web: minVersionWeb,
             min_version_android: minVersionAndroid,
-            min_version_code_android: inferredCode,
-            min_version_code_for_name: minVersionAndroid,
-            auto_follow_latest: autoFollow,
             update_message: updateMessage,
             android_update_url: androidUpdateUrl,
             force_update: forceUpdate,
@@ -3364,6 +3004,9 @@ app.post('/api/admin/version-control', async (req, res) => {
             updated_at: new Date().toISOString(),
             updated_by: body.updated_by || 'admin_panel'
         };
+
+        const patchNum = parseInt(minVersionAndroid.split('.')[2] || '0', 10);
+        const inferredCode = (forceUpdate && patchNum >= 240) ? (patchNum - 76) : 53;
 
         await db.ref('app_config/version_control').set(payload);
         await db.ref('global_settings/min_version').update({
@@ -3373,7 +3016,7 @@ app.post('/api/admin/version-control', async (req, res) => {
             updatedAt: payload.updated_at
         }).catch(() => {});
 
-        console.log(`🚀 [FORCE-UPDATE] Publicado por admin: web=${minVersionWeb}, android=${minVersionAndroid} (code=${inferredCode}), force=${forceUpdate}, autoFollow=${autoFollow}`);
+        console.log(`🚀 [FORCE-UPDATE] Publicado por admin: web=${minVersionWeb}, android=${minVersionAndroid}, force=${forceUpdate}`);
         res.json({ ok: true, config: payload });
     } catch (e) {
         console.error('❌ Error en /api/admin/version-control:', e.message);
@@ -4465,7 +4108,7 @@ app.post('/api/driver/location', async (req, res) => {
         await db.ref(`driver_positions/${driver_id}`).update(updateData);
         res.json({ ok: true, lat: finalLat, lng: finalLng, corrected, shiftClosedRemotely });
 
-        // Verificación en segundo plano de posibles infracciones de fotomulta y Seguimiento Especial
+        // Verificación en segundo plano de posibles infracciones de fotomulta
         if (SpeedInfractions && typeof SpeedInfractions.checkPosition === 'function') {
             SpeedInfractions.checkPosition({
                 driverId: driver_id,
@@ -4474,8 +4117,7 @@ app.post('/api/driver/location', async (req, res) => {
                 lng: finalLng,
                 speed: updateData.speed,
                 heading: updateData.heading,
-                source: updateData._source,
-                timestamp: eventTime
+                source: updateData._source
             }).catch(se => console.warn('⚠️ [SPEED-CHECK] Error:', se.message));
         }
     } catch (e) {
@@ -5019,182 +4661,19 @@ app.post('/api/notify/maintenance', async (req, res) => {
     }
 });
 
-function _normalizePersonName(str) {
-    return String(str || '')
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .trim()
-        .toLowerCase();
-}
-
-async function resolveFleetDriverTargets(db, fleetId, { driverId, driverName, phone } = {}) {
-    const cleanExplicitPhone = String(phone || '').replace(/[^0-9]/g, '');
-    if (cleanExplicitPhone && String(driverId || '') !== 'all') {
-        return {
-            targets: [{ id: driverId || cleanExplicitPhone, name: driverName || 'Chofer', phone: cleanExplicitPhone }],
-            missingPhone: []
-        };
-    }
-    if (!db) return { targets: [], missingPhone: [], error: 'Base de datos no disponible' };
-
-    const [fleetUsersSnap, globalUsersSnap] = await Promise.all([
-        db.ref(`fleets/${fleetId}/users`).once('value'),
-        db.ref('globalUsers').once('value').catch(() => null)
-    ]);
-    const fleetUsers = fleetUsersSnap.val() || {};
-    const globalUsers = (globalUsersSnap && globalUsersSnap.val()) || {};
-
-    const candidates = [];
-    for (const [uid, u] of Object.entries(fleetUsers)) {
-        if (!u || !u.name) continue;
-        const gUser = (u.globalId && globalUsers[u.globalId]) || globalUsers[uid] || {};
-        const rawPhone = u.whatsapp || u.phone || u.telefono || gUser.whatsapp || gUser.phone || gUser.telefono || '';
-        const cleanPhone = String(rawPhone).replace(/[^0-9]/g, '');
-        candidates.push({
-            id: String(u.globalId || u.id || uid),
-            fleetUserId: String(uid),
-            name: String(u.name).trim(),
-            normName: _normalizePersonName(u.name),
-            role: String(u.role || 'driver'),
-            phone: cleanPhone
-        });
-    }
-
-    const reqId = String(driverId || '').trim();
-    const reqNorm = _normalizePersonName(driverName);
-
-    let matched = [];
-    if (reqId === 'all') {
-        matched = candidates.filter(c => c.role === 'driver');
-    } else if (reqId) {
-        matched = candidates.filter(c => c.id === reqId || c.fleetUserId === reqId);
-    }
-    if (matched.length === 0 && reqNorm) {
-        matched = candidates.filter(c => c.normName === reqNorm);
-        if (matched.length === 0) {
-            matched = candidates.filter(c => c.normName.includes(reqNorm) || reqNorm.includes(c.normName));
-        }
-    }
-
-    const targets = [];
-    const missingPhone = [];
-    const seenPhones = new Set();
-    for (const c of matched) {
-        if (!c.phone || c.phone.length < 6) {
-            missingPhone.push(c.name);
-            continue;
-        }
-        if (seenPhones.has(c.phone)) continue;
-        seenPhones.add(c.phone);
-        targets.push(c);
-    }
-    return { targets, missingPhone };
-}
-
-// Envío de link oficial de actualización por WhatsApp (chofer individual o toda la flota)
-app.post('/api/bot/send-update-link', async (req, res) => {
-    try {
-        const body = req.body || {};
-        const fleetId = String(body.fleetId || '-OnPd8HaV1VZWBnYQQX7').trim();
-        const db = (typeof WhatsappBot !== 'undefined' && typeof WhatsappBot.getDb === 'function')
-            ? WhatsappBot.getDb()
-            : null;
-
-        let vcVal = {};
-        if (db) {
-            const vcSnap = await db.ref('app_config/version_control').once('value').catch(() => null);
-            vcVal = (vcSnap && vcSnap.val()) || {};
-        }
-        const updateUrl = String(body.updateUrl || vcVal.android_update_url || DEFAULT_ANDROID_UPDATE_URL).trim();
-
-        let { targets, missingPhone, error } = await resolveFleetDriverTargets(db, fleetId, {
-            driverId: body.driverId,
-            driverName: body.driverName,
-            phone: body.phone || body.to
-        });
-        if (error) {
-            return res.status(503).json({ ok: false, error });
-        }
-
-        // Soporte adicional para envío directo a un JID de grupo (@g.us)
-        if (targets.length === 0 && body.to && String(body.to).endsWith('@g.us')) {
-            targets = [{ id: String(body.to), name: body.driverName || 'Grupo', phone: String(body.to) }];
-        }
-
-        if (targets.length === 0) {
-            return res.status(404).json({
-                ok: false,
-                error: missingPhone.length
-                    ? `Chofer encontrado sin número de WhatsApp cargado: ${missingPhone.join(', ')}`
-                    : 'No se encontró un destinatario con número de WhatsApp válido',
-                missingPhone
-            });
-        }
-
-        if (typeof WhatsappBot === 'undefined' || typeof WhatsappBot.sendTextMessage !== 'function') {
-            return res.status(503).json({ ok: false, error: 'WhatsappBot.sendTextMessage no disponible' });
-        }
-
-        const sent = [];
-        const failed = [];
-        for (const t of targets) {
-            const saludo = t.name ? `Hola ${t.name}! ` : 'Hola! ';
-            const text = String(body.message || (
-                `📲 *Actualización Obligatoria — Punto Alertas*\n\n` +
-                `${saludo}Para actualizar tu app a la última versión, tocá este enlace oficial de Google Play (Prueba Interna):\n` +
-                `${updateUrl}\n\n` +
-                `⚠️ *Si usás 2 teléfonos o varias cuentas de Google:*\n` +
-                `1) Abrí ese enlace en Chrome/navegador de ese teléfono y tocá *"Convertirse en verificador / Descargar en Google Play"*.\n` +
-                `2) En Play Store verificá arriba a la derecha que esté elegida tu cuenta Gmail autorizada.\n` +
-                `3) Si sigue sin aparecer "Actualizar", borrá la caché de Google Play Store en Ajustes → Aplicaciones.`
-            ));
-            const botRes = await WhatsappBot.sendTextMessage(t.phone, text);
-            if (botRes && botRes.success) {
-                sent.push({ id: t.id, name: t.name, phone: t.phone, targetJid: botRes.targetJid || null, messageId: botRes.messageId || null });
-            } else {
-                failed.push({ id: t.id, name: t.name, phone: t.phone, reason: (botRes && (botRes.reason || botRes.error)) || 'send_failed', triedJids: botRes?.triedJids || undefined });
-            }
-        }
-
-        if (sent.length === 0) {
-            return res.status(502).json({ ok: false, error: 'El bot no pudo enviar el mensaje de WhatsApp', sent, missingPhone, failed });
-        }
-
-        console.log(`📲 [BOT-UPDATE-LINK] Link de actualización enviado a ${sent.length} destinatario(s): ${sent.map(s => s.name).join(', ')}`);
-        return res.json({ ok: true, updateUrl, sent, missingPhone, failed });
-    } catch (e) {
-        console.error('❌ Error en /api/bot/send-update-link:', e.message);
-        return res.status(500).json({ ok: false, error: e.message });
-    }
-});
-
 // Envío Saliente de Mensaje de WhatsApp
 app.post('/api/whatsapp/send', async (req, res) => {
     try {
-        const { to, message, fleetId, driverId, driverName } = req.body || {};
-        if (!message || (!to && !driverId && !driverName)) {
-            return res.status(400).json({ ok: false, error: 'message y destinatario (to, driverId o driverName) son requeridos' });
+        const { to, message, fleetId } = req.body;
+        if (!to || !message) {
+            return res.status(400).json({ ok: false, error: 'to y message son requeridos' });
         }
-        let targetPhone = to ? String(to).trim() : '';
-        if (!targetPhone) {
-            const db = (typeof WhatsappBot !== 'undefined' && typeof WhatsappBot.getDb === 'function') ? WhatsappBot.getDb() : null;
-            const resolved = await resolveFleetDriverTargets(db, String(fleetId || '-OnPd8HaV1VZWBnYQQX7'), { driverId, driverName });
-            if (resolved.targets.length > 0) {
-                targetPhone = resolved.targets[0].phone;
-            }
+        console.log(`📱 [WHATSAPP-SEND] Enviando a ${to}: "${message.substring(0, 50)}..."`);
+        if (typeof WhatsappBot !== 'undefined' && typeof WhatsappBot.sendMessage === 'function') {
+            await WhatsappBot.sendMessage(to, message);
+            return res.json({ ok: true, status: 'sent' });
         }
-        if (!targetPhone) {
-            return res.status(404).json({ ok: false, error: 'No se encontró teléfono de WhatsApp para el destinatario' });
-        }
-        console.log(`📱 [WHATSAPP-SEND] Enviando a ${targetPhone}: "${String(message).substring(0, 50)}..."`);
-        if (typeof WhatsappBot !== 'undefined' && typeof WhatsappBot.sendTextMessage === 'function') {
-            const botRes = await WhatsappBot.sendTextMessage(targetPhone, String(message));
-            if (botRes && botRes.success) {
-                return res.json({ ok: true, status: 'sent', target: targetPhone, targetJid: botRes.targetJid || null, messageId: botRes.messageId || null });
-            }
-            return res.status(502).json({ ok: false, status: 'failed', reason: (botRes && (botRes.reason || botRes.error)) || 'bot_error', triedJids: botRes?.triedJids || undefined });
-        }
-        return res.status(503).json({ ok: false, status: 'unavailable', error: 'Bot no disponible' });
+        res.json({ ok: true, status: 'queued', warning: 'Bot no conectado actualmente' });
     } catch (e) {
         console.error('❌ Error en /api/whatsapp/send:', e.message);
         res.status(500).json({ ok: false, error: e.message });
@@ -6255,12 +5734,11 @@ app.listen(PORT, '0.0.0.0', () => {
             SpeedInfractions.init(db, WhatsappBot);
 
             if (db) {
-                const handleDriverPositionSnap = (snap) => {
+                db.ref('driver_positions').on('child_changed', (snap) => {
                     try {
                         const driverId = snap.key;
                         const pos = snap.val();
                         if (pos && pos.status === 'active' && pos.lat && pos.lng) {
-                            const posTs = Number(pos.last_heartbeat) || (pos.updated_at ? new Date(pos.updated_at).getTime() : Date.now());
                             SpeedInfractions.checkPosition({
                                 driverId: driverId,
                                 driverName: pos.driverName,
@@ -6268,19 +5746,15 @@ app.listen(PORT, '0.0.0.0', () => {
                                 lng: pos.lng,
                                 speed: pos.speed,
                                 heading: pos.heading,
-                                source: pos._source || 'firebase_live',
-                                timestamp: posTs
+                                source: pos._source || 'firebase_live'
                             });
                         }
                     } catch (err) {
                         console.error('❌ Error procesando posición en listener de fotomultas:', err.message);
                     }
-                };
-                db.ref('driver_positions').on('child_changed', handleDriverPositionSnap);
-                db.ref('driver_positions').on('child_added', handleDriverPositionSnap);
+                });
                 console.log('📡 [SPEED-INFRACTIONS] Listener en tiempo real de driver_positions activado ✅');
                 startSpanishKmOdometerGuard(db);
-                syncAutoVersionControlOnBoot(db);
             }
         } catch (e) {
             console.error('❌ Error inicializando SpeedInfractions:', e.message);

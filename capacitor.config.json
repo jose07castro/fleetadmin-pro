@@ -3,19 +3,6 @@
   "appName": "FleetAdmin",
   "webDir": "www",
   "bundledWebRuntime": false,
-  "server": {
-    "url": "https://fleetadmin-web-nueva.onrender.com",
-    "cleartext": false,
-    "errorPath": "offline-fallback.html",
-    "allowNavigation": [
-      "fleetadmin-web-nueva.onrender.com",
-      "*.onrender.com"
-    ]
-  },
-  "android": {
-    "resolveServiceWorkerRequests": false,
-    "backgroundColor": "#0f172a"
-  },
   "plugins": {
     "LocalNotifications": {
       "smallIcon": "ic_stat_icon",

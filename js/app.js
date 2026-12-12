@@ -256,7 +256,7 @@ if (window.location.hostname === 'localhost' ||
    ============================================ */
 
 const App = (() => {
-    const LOCAL_APP_VERSION = '1.2.261';
+    const LOCAL_APP_VERSION = '1.2.260';
     window.APP_VERSION = LOCAL_APP_VERSION;
 
     let _lastResumeTime = 0; // Top-level App IIFE
@@ -273,11 +273,9 @@ const App = (() => {
     let _pendingUpdateWatcher = null;
     let _forcedUpdateActive = false;
     let _lastUpdateSoundKey = '';
-    const DEFAULT_ANDROID_UPDATE_URL = 'https://play.google.com/apps/internaltest/4700301112954605643';
-    let _forcedUpdateTargetUrl = DEFAULT_ANDROID_UPDATE_URL;
+    let _forcedUpdateTargetUrl = 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app';
     let _forcedUpdateMinVersion = LOCAL_APP_VERSION;
     let _forcedUpdateIsPreview = false;
-    let _forcedUpdateAllowWebLock = false;
     let _forcedUpdateGuardsInstalled = false;
 
     // Hot Update en vivo vía /version.json (Web/PWA y Android, sin pérdida de sesión/turno)
@@ -369,80 +367,6 @@ const App = (() => {
         }
     }
 
-    async function _forceCleanReloadRedirect(opts = {}) {
-        if (typeof window !== 'undefined' && window.FleetUpdateReloader && typeof window.FleetUpdateReloader.forceCleanReload === 'function') {
-            return window.FleetUpdateReloader.forceCleanReload(opts);
-        }
-
-        const btn = opts.button || null;
-        const statusEl = opts.statusEl || null;
-        if (btn) {
-            if (!opts.bypassLock && btn.dataset && btn.dataset.updating === '1') return false;
-            if (btn.dataset) btn.dataset.updating = '1';
-            btn.disabled = true;
-            btn.textContent = opts.loadingText || '⏳ Actualizando...';
-            if (btn.style) {
-                btn.style.opacity = '0.85';
-                btn.style.pointerEvents = 'none';
-            }
-        }
-        if (statusEl) {
-            statusEl.textContent = opts.statusText || 'Limpiando caché y recargando la última versión...';
-        }
-
-        const timeoutMs = (typeof opts.timeoutMs === 'number' && opts.timeoutMs > 0) ? opts.timeoutMs : 2000;
-        let navigated = false;
-        const buildTargetUrl = () => {
-            try {
-                const loc = window.location;
-                if (loc.origin && loc.origin !== 'null') {
-                    return `${loc.origin}${loc.pathname || '/'}?v=${Date.now()}`;
-                }
-                const u = new URL(loc.href);
-                u.search = `?v=${Date.now()}`;
-                return u.toString();
-            } catch (_) {
-                return `?v=${Date.now()}`;
-            }
-        };
-        const navigateNow = () => {
-            if (navigated) return;
-            navigated = true;
-            try {
-                window.location.replace(buildTargetUrl());
-            } catch (_) {
-                try { window.location.reload(true); } catch (__e) { try { window.location.reload(); } catch (___e) {} }
-            }
-        };
-
-        const hardTimer = setTimeout(navigateNow, timeoutMs);
-
-        try {
-            if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker) {
-                const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
-                await Promise.all((regs || []).map(async (r) => {
-                    try { if (r && r.waiting) r.waiting.postMessage({ type: 'SKIP_WAITING' }); } catch (_) {}
-                    try { if (r && r.active) r.active.postMessage({ type: 'CLEAR_ALL_CACHES' }); } catch (_) {}
-                    try { if (r && typeof r.unregister === 'function') await r.unregister(); } catch (_) {}
-                }));
-            }
-        } catch (_) {}
-
-        try {
-            if (typeof window !== 'undefined' && 'caches' in window && window.caches) {
-                const keys = await window.caches.keys().catch(() => []);
-                await Promise.all((keys || []).map(k => window.caches.delete(k).catch(() => {})));
-            }
-        } catch (_) {}
-
-        if (opts.delayMs && opts.delayMs > 0 && !navigated) {
-            await new Promise(resolve => setTimeout(resolve, opts.delayMs));
-        }
-        clearTimeout(hardTimer);
-        navigateNow();
-        return true;
-    }
-
     async function _performCleanHotReload(targetVersion) {
         if (_hotUpdateInProgress) return false;
         _hotUpdateInProgress = true;
@@ -456,7 +380,38 @@ const App = (() => {
         _markHotUpdateAttempt(targetVersion);
         _showHotUpdateNotice(targetVersion, false);
 
-        return _forceCleanReloadRedirect({ delayMs: 600, timeoutMs: 2000 });
+        try {
+            if (typeof window !== 'undefined' && 'caches' in window && window.caches) {
+                const keys = await window.caches.keys();
+                await Promise.all(keys.map(k => window.caches.delete(k)));
+            }
+        } catch (_) {}
+
+        try {
+            if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker) {
+                const regs = await navigator.serviceWorker.getRegistrations();
+                await Promise.all(regs.map(async (r) => {
+                    try {
+                        if (r.waiting) r.waiting.postMessage({ type: 'SKIP_WAITING' });
+                        if (r.active) r.active.postMessage({ type: 'CLEAR_ALL_CACHES' });
+                        await r.update();
+                    } catch (_) {}
+                }));
+            }
+        } catch (_) {}
+
+        await new Promise(resolve => setTimeout(resolve, 900));
+
+        try {
+            if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
+                window.location.reload(true);
+            }
+        } catch (_) {
+            if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
+                window.location.reload();
+            }
+        }
+        return true;
     }
 
     function _ensureDeferredHotUpdateWatcher() {
@@ -525,7 +480,6 @@ const App = (() => {
     function _startLiveUpdatePolling() {
         if (_hotUpdateInterval) return;
         _hotUpdateInterval = setInterval(() => {
-            checkAppVersion().catch(() => {});
             checkForLiveAppUpdate('interval_10m');
         }, HOT_UPDATE_INTERVAL_MS);
     }
@@ -637,7 +591,12 @@ const App = (() => {
             } catch (_) {}
         }
 
-        const appVersion = 'v' + _getLocalAppVersion();
+        let appVersion = 'v' + LOCAL_APP_VERSION;
+        try {
+            if (typeof window.NativeServiceBridge !== 'undefined' && window.NativeServiceBridge.getAppVersionName) {
+                appVersion = 'v' + window.NativeServiceBridge.getAppVersionName();
+            }
+        } catch (_) {}
 
         const hbPayload = {
             last_heartbeat: now,
@@ -896,20 +855,12 @@ const App = (() => {
 
         const localVer = _getLocalAppVersion();
         const isNative = _isNativeAndroidEnv();
-        const isLiveShell = _isLiveRemoteAndroidShell();
-        const localNativeCode = isNative ? _getNativeVersionCode() : 0;
         const driverNameStr = (typeof Auth !== 'undefined' && Auth.getUserName) ? Auth.getUserName() : '';
         const minAndroid = String(cmd.min_version_android || _latestVersionControlData?.min_version_android || '').replace(/^v/i, '').trim();
-        const minAndroidCode = parseInt(cmd.min_version_code_android || _latestVersionControlData?.min_version_code_android || 0, 10) || 0;
-        const needsNativeStoreUpdate = isNative && (
-            !isLiveShell
-                ? Boolean(minAndroid && _compareSemver(localVer, minAndroid) < 0)
-                : Boolean(minAndroidCode > 0 && localNativeCode > 0 && localNativeCode < minAndroidCode)
-        );
 
         // Caso Android nativo desactualizado respecto a Google Play (solo si el administrador activó force_update)
         const forceUpdateActive = (cmd.force_update === true) || (_latestVersionControlData?.force_update === true && cmd.force_update !== false);
-        if (forceUpdateActive && needsNativeStoreUpdate) {
+        if (forceUpdateActive && isNative && minAndroid && _compareSemver(localVer, minAndroid) < 0) {
             const nowMs = Date.now();
             await _confirmRemoteCommandState(ackKeys, cmd, {
                 commandId: cmd.commandId || ('cmd_' + cmdTs),
@@ -929,7 +880,7 @@ const App = (() => {
                 phase: 'play_update',
                 updatedAt: nowMs
             });
-            const playUrl = cmd.android_update_url || _latestVersionControlData?.android_update_url || DEFAULT_ANDROID_UPDATE_URL;
+            const playUrl = cmd.android_update_url || _latestVersionControlData?.android_update_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app';
             const updateMsg = cmd.update_message || 'El Administrador envió una actualización obligatoria disponible en Google Play.';
             showForcedUpdateScreen(localVer, minAndroid, playUrl, updateMsg, null, false);
             if (window.NativeServiceBridge && typeof window.NativeServiceBridge.triggerImmediatePlayStoreUpdate === 'function') {
@@ -970,16 +921,43 @@ const App = (() => {
             if (typeof window !== 'undefined' && window.NativeServiceBridge && typeof window.NativeServiceBridge.restartGpsEngine === 'function') {
                 window.NativeServiceBridge.restartGpsEngine();
             }
-            if (isNative && !isLiveShell && typeof window !== 'undefined' && window.NativeServiceBridge && typeof window.NativeServiceBridge.triggerImmediatePlayStoreUpdate === 'function') {
+            if (isNative && typeof window !== 'undefined' && window.NativeServiceBridge && typeof window.NativeServiceBridge.triggerImmediatePlayStoreUpdate === 'function') {
                 window.NativeServiceBridge.triggerImmediatePlayStoreUpdate('');
             }
         } catch (_) {}
 
-        // PASO 2: Limpiar caché/Service Worker y recargar limpiamente (conservando sesión y turno activo)
+        // PASO 2: Limpiar caché/Service Worker y recargar
+        try {
+            if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+                const regs = await navigator.serviceWorker.getRegistrations();
+                await Promise.all(regs.map(async (r) => {
+                    try { await r.update(); } catch (_) {}
+                    try { await r.unregister(); } catch (_) {}
+                }));
+            }
+        } catch (_) {}
+
+        try {
+            if (typeof window !== 'undefined' && 'caches' in window && window.caches) {
+                const names = await window.caches.keys();
+                await Promise.all(names.map(n => window.caches.delete(n)));
+            }
+        } catch (_) {}
+
         if (typeof Components !== 'undefined' && typeof Components.showToast === 'function') {
             Components.showToast('🔄 Actualizando sistema por orden del Administrador...', 'info');
         }
-        await _forceCleanReloadRedirect({ delayMs: 350, timeoutMs: 2000 });
+        setTimeout(() => {
+            try {
+                if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
+                    window.location.reload(true);
+                }
+            } catch (_) {
+                if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
+                    window.location.reload();
+                }
+            }
+        }, 350);
     }
 
     function _initRemoteRestartListener() {
@@ -1797,8 +1775,7 @@ const App = (() => {
                 startRealtimeSync();
             }
 
-            // 5.1 Verificar versión obligatoria, reinicio remoto o nueva versión al volver desde segundo plano
-            checkAppVersion().catch(() => {});
+            // 5.1 Verificar si llegó una orden de reinicio remoto o nueva versión en /version.json mientras estaba en segundo plano
             checkPendingRemoteRestart().catch(() => {});
             checkForLiveAppUpdate('resume').catch(() => {});
 
@@ -2030,22 +2007,8 @@ const App = (() => {
         return typeof window !== 'undefined' && typeof window.NativeServiceBridge !== 'undefined';
     }
 
-    // Verdadero cuando la app Android nativa carga la web en vivo desde Render (server.url)
-    // en lugar de los archivos empaquetados en https://localhost/
-    function _isLiveRemoteAndroidShell() {
-        if (!_isNativeAndroidEnv()) return false;
-        try {
-            if (typeof window !== 'undefined' && window.location) {
-                const proto = String(window.location.protocol || '').toLowerCase();
-                const host = String(window.location.hostname || '').toLowerCase();
-                return (proto === 'https:' || proto === 'http:') && host !== 'localhost' && host !== '127.0.0.1';
-            }
-        } catch (_) {}
-        return false;
-    }
-
     async function _autoReloadWebForUpdate(targetMinVer) {
-        if (_isNativeAndroidEnv() && !_isLiveRemoteAndroidShell()) return false;
+        if (_isNativeAndroidEnv()) return false;
         const verKey = String(targetMinVer || LOCAL_APP_VERSION).trim();
         try {
             if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('web_auto_reloaded_ver') === verKey) {
@@ -2056,24 +2019,33 @@ const App = (() => {
             }
         } catch (_) {}
 
-        console.log(`🌐 [WEB-UPDATE] Nueva versión en vivo v${verKey} detectada. Limpiando caché y recargando automáticamente sin bloqueo de Play Store...`);
-        return _forceCleanReloadRedirect({ timeoutMs: 2000 });
-    }
-
-    function _getNativeVersionCode() {
+        console.log(`🌐 [WEB-UPDATE] Nueva versión web v${verKey} detectada. Limpiando caché y recargando automáticamente sin bloqueo de Play Store...`);
         try {
-            if (_isNativeAndroidEnv() && window.NativeServiceBridge && typeof window.NativeServiceBridge.getAppVersionCode === 'function') {
-                const c = parseInt(window.NativeServiceBridge.getAppVersionCode(), 10);
-                return isNaN(c) ? 0 : c;
+            if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+                const regs = await navigator.serviceWorker.getRegistrations();
+                await Promise.all(regs.map(async (r) => {
+                    try { await r.update(); } catch (_) {}
+                    try { await r.unregister(); } catch (_) {}
+                }));
             }
         } catch (_) {}
-        return 0;
+        try {
+            if (typeof window !== 'undefined' && 'caches' in window) {
+                const keys = await caches.keys();
+                await Promise.all(keys.map(k => caches.delete(k)));
+            }
+        } catch (_) {}
+        setTimeout(() => {
+            try {
+                window.location.reload(true);
+            } catch (_) {
+                window.location.reload();
+            }
+        }, 120);
+        return true;
     }
 
     function _getLocalAppVersion() {
-        if (_isLiveRemoteAndroidShell()) {
-            return LOCAL_APP_VERSION;
-        }
         if (_isNativeAndroidEnv()) {
             try {
                 const nativeVer = window.NativeServiceBridge.getAppVersionName();
@@ -2155,7 +2127,7 @@ const App = (() => {
         } catch (_) {}
 
         // 3. Tono y locución nativa en Android + bloqueo del botón físico Atrás
-        if (!isPreview && _isNativeAndroidEnv() && window.NativeServiceBridge && typeof window.NativeServiceBridge.setForceUpdateLocked === 'function') {
+        if (!isPreview && _isNativeAndroidEnv() && typeof window.NativeServiceBridge.setForceUpdateLocked === 'function') {
             try {
                 window.NativeServiceBridge.setForceUpdateLocked(true, String(updateMessage || ''), String(targetUrl || ''));
             } catch (e) {
@@ -2213,32 +2185,13 @@ const App = (() => {
         }
     }
 
-    let _forcedUpdateRecheckTimer = null;
-
-    function _startForcedUpdateRecheckLoop() {
-        if (_forcedUpdateRecheckTimer) return;
-        _forcedUpdateRecheckTimer = setInterval(() => {
-            if (!_forcedUpdateActive || _forcedUpdateIsPreview) {
-                clearInterval(_forcedUpdateRecheckTimer);
-                _forcedUpdateRecheckTimer = null;
-                return;
-            }
-            checkAppVersion().catch(() => {});
-        }, 30000);
-    }
-
     function _removeForcedUpdateOverlay() {
         const overlay = document.getElementById('forced-update-overlay');
         if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
         _forcedUpdateActive = false;
         _forcedUpdateIsPreview = false;
-        _forcedUpdateAllowWebLock = false;
         _lastUpdateSoundKey = '';
-        if (_forcedUpdateRecheckTimer) {
-            clearInterval(_forcedUpdateRecheckTimer);
-            _forcedUpdateRecheckTimer = null;
-        }
-        if (_isNativeAndroidEnv() && window.NativeServiceBridge && typeof window.NativeServiceBridge.setForceUpdateLocked === 'function') {
+        if (_isNativeAndroidEnv() && typeof window.NativeServiceBridge.setForceUpdateLocked === 'function') {
             try { window.NativeServiceBridge.setForceUpdateLocked(false, '', ''); } catch (_) {}
         }
     }
@@ -2279,8 +2232,6 @@ const App = (() => {
         _saveVersionControlCache(vcData);
 
         const isNative = _isNativeAndroidEnv();
-        const isLiveShell = _isLiveRemoteAndroidShell();
-        const isBundledAndroid = isNative && !isLiveShell;
         if (vcData.force_update === false || (isNative && vcData.force_update_android === false)) {
             _removePendingUpdateBanner();
             if (!_forcedUpdateIsPreview) {
@@ -2291,26 +2242,19 @@ const App = (() => {
 
         const localVer = _getLocalAppVersion();
         const targetMinVer = String(
-            (isBundledAndroid ? (vcData.min_version_android || vcData.minVersionName) : (vcData.min_version_web || vcData.minVersionName)) || ''
+            (isNative ? (vcData.min_version_android || vcData.minVersionName) : (vcData.min_version_web || vcData.minVersionName)) || ''
         ).replace(/^v/i, '').trim();
 
         if (!targetMinVer) return false;
 
         const targetUrl = String(
-            vcData.android_update_url || vcData.playStoreUrl || DEFAULT_ANDROID_UPDATE_URL
+            vcData.android_update_url || vcData.playStoreUrl || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app'
         ).trim();
         const updateMsg = String(
             vcData.update_message || 'Hay una nueva versión obligatoria con mejoras importantes de rendimiento y GPS. Actualizá ahora para continuar trabajando.'
         ).trim();
 
-        const needsSemverUpdate = _compareSemver(localVer, targetMinVer) < 0;
-        const minAndroidCode = (isNative && vcData.min_version_code_android && (!vcData.min_version_code_for_name || String(vcData.min_version_code_for_name) === String(vcData.min_version_android || targetMinVer).replace(/^v/i, '').trim()))
-            ? parseInt(vcData.min_version_code_android, 10)
-            : 0;
-        const localNativeCode = isNative ? _getNativeVersionCode() : 0;
-        const needsCodeUpdate = Boolean(isNative && minAndroidCode > 0 && localNativeCode > 0 && localNativeCode < minAndroidCode);
-        const needsUpdate = needsSemverUpdate || needsCodeUpdate;
-
+        const needsUpdate = _compareSemver(localVer, targetMinVer) < 0;
         if (!needsUpdate) {
             _removePendingUpdateBanner();
             if (!_forcedUpdateIsPreview) {
@@ -2319,26 +2263,17 @@ const App = (() => {
             return false;
         }
 
-        // WEB / PWA y ANDROID EN VIVO (server.url) cuando el binario nativo está al día:
-        // nunca mostrar pantalla de Play Store; recargar en caliente limpiando caché.
-        if (!isBundledAndroid && !needsCodeUpdate) {
+        // WEB / NAVEGADOR MÓVIL: NUNCA bloquear ni mostrar pantalla de Play Store.
+        // Si está cargando un formulario, esperar con barra amarilla; si no, limpiar caché y recargar automáticamente.
+        if (!isNative) {
+            if (!_forcedUpdateIsPreview) _removeForcedUpdateOverlay();
             if (_isActiveOperationInProgress()) {
-                if (!_forcedUpdateIsPreview) _removeForcedUpdateOverlay();
                 _showPendingUpdateBanner(targetMinVer);
-                return true;
+                return false;
             }
             _removePendingUpdateBanner();
-            let alreadyRetriedWeb = false;
-            try {
-                alreadyRetriedWeb = (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('web_auto_reloaded_ver') === targetMinVer);
-            } catch (_) {}
-            if (alreadyRetriedWeb) {
-                showForcedUpdateScreen(localVer, targetMinVer, '', updateMsg, vcData, false, true);
-                return true;
-            }
-            if (!_forcedUpdateIsPreview) _removeForcedUpdateOverlay();
             _autoReloadWebForUpdate(targetMinVer);
-            return true;
+            return false;
         }
 
         // ANDROID NATIVO: solo bloquear si force_update está activado manualmente
@@ -2408,16 +2343,14 @@ const App = (() => {
     async function checkAppVersion() {
         _installForcedUpdateGuards();
         const isNative = _isNativeAndroidEnv();
-        const isLiveShell = _isLiveRemoteAndroidShell();
-        const isBundledAndroid = isNative && !isLiveShell;
         try {
             const cached = _readVersionControlCache();
             if (cached && cached.force_update === true) {
                 const localVer = _getLocalAppVersion();
-                const minVer = isBundledAndroid ? cached.min_version_android : cached.min_version_web;
+                const minVer = isNative ? cached.min_version_android : cached.min_version_web;
                 if (minVer && _compareSemver(localVer, minVer) < 0) {
                     const blocked = _evaluateVersionControl(cached);
-                    if (isBundledAndroid && blocked) return false;
+                    if (isNative && blocked) return false;
                 }
             }
 
@@ -2428,47 +2361,26 @@ const App = (() => {
                                : window.location.origin;
 
             const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-            const timer = controller ? setTimeout(() => controller.abort(), 4500) : null;
-            const response = await fetch(`${serverUrl}/api/version-check?t=${Date.now()}`, {
-                cache: 'no-store',
-                ...(controller ? { signal: controller.signal } : {})
-            });
+            const timer = controller ? setTimeout(() => controller.abort(), 3500) : null;
+            const response = await fetch(`${serverUrl}/api/version-check`, controller ? { signal: controller.signal } : undefined);
             if (timer) clearTimeout(timer);
 
             if (response.ok) {
                 const data = await response.json();
                 const vcData = {
                     min_version_web: data.min_version_web || data.min_required_version_name || LOCAL_APP_VERSION,
-                    min_version_android: data.min_version_android || '1.2.255',
-                    min_version_code_android: data.min_required_version_code || null,
-                    min_version_code_for_name: data.min_version_android || null,
+                    min_version_android: data.min_version_android || '1.2.245',
                     update_message: data.update_message || 'Actualización obligatoria requerida para continuar trabajando.',
-                    android_update_url: data.android_update_url || data.play_store_url || DEFAULT_ANDROID_UPDATE_URL,
+                    android_update_url: data.android_update_url || data.play_store_url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app',
                     force_update: data.force_update === true
                 };
 
                 _saveVersionControlCache(vcData);
                 const localVer = _getLocalAppVersion();
-                const localCode = isNative ? _getNativeVersionCode() : 0;
-                const liveWebVer = data.live_web_version ? String(data.live_web_version).replace(/^v/i, '').trim() : '';
-
-                // Si es Web/PWA o Android en vivo (server.url) y Render tiene una versión más nueva, actualizar en caliente
-                if (!isBundledAndroid && liveWebVer && _compareSemver(localVer, liveWebVer) < 0) {
-                    const effectiveWebTarget = (_compareSemver(liveWebVer, vcData.min_version_web) >= 0) ? liveWebVer : vcData.min_version_web;
-                    const webVc = { ...vcData, min_version_web: effectiveWebTarget, force_update: true };
-                    const blockedWeb = _evaluateVersionControl(webVc);
-                    if (blockedWeb) return false;
-                }
-
-                const minTarget = isBundledAndroid ? vcData.min_version_android : vcData.min_version_web;
-                const codeOutdated = isNative && data.min_required_version_code && localCode > 0 && localCode < Number(data.min_required_version_code);
-                if (vcData.force_update && ((minTarget && _compareSemver(localVer, minTarget) < 0) || codeOutdated)) {
+                const minTarget = isNative ? vcData.min_version_android : vcData.min_version_web;
+                if (vcData.force_update && minTarget && _compareSemver(localVer, minTarget) < 0) {
                     const blocked = _evaluateVersionControl(vcData);
-                    if (blocked) return false;
-                } else if (!vcData.force_update || (minTarget && _compareSemver(localVer, minTarget) >= 0 && !codeOutdated)) {
-                    if (!_forcedUpdateIsPreview && _forcedUpdateActive) {
-                        _removeForcedUpdateOverlay();
-                    }
+                    if (isNative && blocked) return false;
                 }
             }
         } catch (e) {
@@ -2477,10 +2389,9 @@ const App = (() => {
         return true;
     }
 
-    function showForcedUpdateScreen(currentVersion, minVersion, playStoreUrl, updateMessage, vcData, isPreview = false, allowWebLock = false) {
-        // Garantía estricta: en Web / navegador móvil nunca mostrar cartel de Play Store;
-        // solo permitir bloqueo Web si allowWebLock === true (cuando la caché persistió tras recargar).
-        if (!isPreview && !_isNativeAndroidEnv() && !allowWebLock) {
+    function showForcedUpdateScreen(currentVersion, minVersion, playStoreUrl, updateMessage, vcData, isPreview = false) {
+        // Garantía estricta: en Web / navegador móvil nunca mostrar cartel bloqueante de Play Store
+        if (!isPreview && !_isNativeAndroidEnv()) {
             _autoReloadWebForUpdate(minVersion);
             return;
         }
@@ -2492,17 +2403,8 @@ const App = (() => {
 
         _forcedUpdateActive = true;
         _forcedUpdateIsPreview = !!isPreview;
-        _forcedUpdateAllowWebLock = !!allowWebLock;
-        _forcedUpdateTargetUrl = String(playStoreUrl || DEFAULT_ANDROID_UPDATE_URL);
+        _forcedUpdateTargetUrl = String(playStoreUrl || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app');
         _forcedUpdateMinVersion = String(minVersion || LOCAL_APP_VERSION);
-        if (!isPreview) {
-            _startForcedUpdateRecheckLoop();
-        }
-        try {
-            if (document.activeElement && typeof document.activeElement.blur === 'function') {
-                document.activeElement.blur();
-            }
-        } catch (_) {}
 
         const safeMsg = (updateMessage || 'Hay una nueva versión obligatoria disponible con mejoras importantes para la flota.')
             .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
@@ -2534,7 +2436,6 @@ const App = (() => {
 
         const isOwnerUser = (typeof Auth !== 'undefined' && typeof Auth.isOwner === 'function' && Auth.isOwner());
         const isNative = _isNativeAndroidEnv();
-        const isStoreUpdateMode = isNative && !allowWebLock;
 
         let overlay = document.getElementById('forced-update-overlay');
         if (!overlay) {
@@ -2543,13 +2444,13 @@ const App = (() => {
             document.body.appendChild(overlay);
         }
 
-        overlay.style.cssText = 'position:fixed; inset:0; z-index:2147483647 !important; pointer-events:auto !important; touch-action:manipulation !important; background:rgba(2, 6, 23, 0.97); backdrop-filter:blur(10px); display:flex; align-items:center; justify-content:center; padding:20px; font-family:Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color:#f8fafc; overflow-y:auto;';
+        overlay.style.cssText = 'position:fixed; inset:0; z-index:2147483647; background:rgba(2, 6, 23, 0.97); backdrop-filter:blur(10px); display:flex; align-items:center; justify-content:center; padding:20px; font-family:Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color:#f8fafc; overflow-y:auto;';
 
         overlay.innerHTML = `
-            <div role="dialog" aria-modal="true" style="position:relative; z-index:2; pointer-events:auto !important; max-width:440px; width:100%; text-align:center; padding:34px 26px; background:linear-gradient(160deg, #0f172a 0%, #1e1b4b 100%); border:2px solid #facc15; border-radius:24px; box-shadow:0 28px 60px rgba(0,0,0,0.85), 0 0 40px rgba(250,204,21,0.22); animation:fuScaleIn 0.32s cubic-bezier(0.16, 1, 0.3, 1);">
+            <div role="dialog" aria-modal="true" style="max-width:440px; width:100%; text-align:center; padding:34px 26px; background:linear-gradient(160deg, #0f172a 0%, #1e1b4b 100%); border:2px solid #facc15; border-radius:24px; box-shadow:0 28px 60px rgba(0,0,0,0.85), 0 0 40px rgba(250,204,21,0.22); animation:fuScaleIn 0.32s cubic-bezier(0.16, 1, 0.3, 1);">
                 <div style="font-size:60px; margin-bottom:14px; animation:fuFloat 2.8s ease-in-out infinite; display:inline-block;">🚨</div>
                 <div style="display:inline-block; background:#facc15; color:#0f172a; font-size:11px; font-weight:900; letter-spacing:1.2px; padding:4px 12px; border-radius:999px; text-transform:uppercase; margin-bottom:14px;">
-                    ${isStoreUpdateMode ? 'ANDROID • ACTUALIZACIÓN REQUERIDA' : (isNative ? 'ANDROID EN VIVO • ACTUALIZACIÓN INSTANTÁNEA' : 'WEB / PWA • ACTUALIZACIÓN REQUERIDA')}
+                    ${isNative ? 'ANDROID • ACTUALIZACIÓN REQUERIDA' : 'WEB / PWA • ACTUALIZACIÓN REQUERIDA'}
                 </div>
                 <h2 style="font-size:25px; font-weight:900; margin:0 0 12px 0; color:#ffffff; letter-spacing:-0.4px;">Actualización Obligatoria</h2>
                 <div style="background:rgba(15, 23, 42, 0.85); border:1px solid rgba(250, 204, 21, 0.35); border-radius:14px; padding:14px 16px; margin-bottom:22px; text-align:left;">
@@ -2560,11 +2461,11 @@ const App = (() => {
                     <span style="background:rgba(239,68,68,0.18); color:#fca5a5; border:1px solid rgba(239,68,68,0.4); padding:6px 12px; border-radius:10px;">Tu versión: v${currentVersion}</span>
                     <span style="background:rgba(34,197,94,0.18); color:#86efac; border:1px solid rgba(34,197,94,0.4); padding:6px 12px; border-radius:10px;">Requerida: v${minVersion}</span>
                 </div>
-                <button id="btnForceUpdateNow" type="button" onclick="App.executeForcedUpdate()" style="position:relative; z-index:5; pointer-events:auto !important; touch-action:manipulation !important; -webkit-tap-highlight-color:transparent; display:flex; align-items:center; justify-content:center; gap:10px; width:100%; padding:18px 20px; background:linear-gradient(135deg, #facc15 0%, #f59e0b 100%); color:#0f172a; border-radius:16px; font-weight:900; font-size:17px; letter-spacing:0.4px; border:none; outline:none; cursor:pointer; animation:fuPulseBtn 2s infinite;">
+                <button id="btnForceUpdateNow" type="button" onclick="App.executeForcedUpdate()" style="display:flex; align-items:center; justify-content:center; gap:10px; width:100%; padding:18px 20px; background:linear-gradient(135deg, #facc15 0%, #f59e0b 100%); color:#0f172a; border-radius:16px; font-weight:900; font-size:17px; letter-spacing:0.4px; border:none; outline:none; cursor:pointer; animation:fuPulseBtn 2s infinite;">
                     🚀 ACTUALIZAR AHORA
                 </button>
                 <div id="forceUpdateProgressNote" style="margin-top:14px; font-size:12px; color:#cbd5e1; line-height:1.45;">
-                    ${isStoreUpdateMode
+                    ${isNative
                         ? 'Tocá "ACTUALIZAR AHORA" para abrir la descarga oficial e instalar la última versión. La pantalla permanecerá bloqueada hasta ingresar actualizado.'
                         : 'Tocá "ACTUALIZAR AHORA" para limpiar la caché y descargar la nueva versión al instante.'}
                 </div>
@@ -2601,81 +2502,55 @@ const App = (() => {
 
         const btn = document.getElementById('btnForceUpdateNow');
         const note = document.getElementById('forceUpdateProgressNote');
-        if (btn && btn.dataset && btn.dataset.updating === '1') return;
 
-        if (_isNativeAndroidEnv() && !_forcedUpdateAllowWebLock) {
-            if (btn) {
-                if (btn.dataset) btn.dataset.updating = '1';
-                btn.disabled = true;
-                btn.textContent = '⏳ Actualizando...';
-                if (btn.style) btn.style.opacity = '0.85';
+        if (_isNativeAndroidEnv()) {
+            const url = _forcedUpdateTargetUrl || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app';
+            if (note) note.textContent = '📲 Abriendo enlace oficial de actualización... El bloqueo seguirá activo hasta instalar la nueva versión.';
+            if (typeof window.NativeServiceBridge.openForceUpdateUrl === 'function') {
+                window.NativeServiceBridge.openForceUpdateUrl(url);
+            } else {
+                window.open(url, '_blank', 'noopener,noreferrer');
             }
-            const url = _forcedUpdateTargetUrl || DEFAULT_ANDROID_UPDATE_URL;
-            if (note) note.textContent = '📲 Abriendo actualización oficial y limpiando cachés...';
-
-            // Limpiar SW y cachés estáticos en paralelo (sin borrar localStorage/sessionStorage)
-            try {
-                if (typeof window !== 'undefined' && window.FleetUpdateReloader && typeof window.FleetUpdateReloader.clearSwAndCaches === 'function') {
-                    window.FleetUpdateReloader.clearSwAndCaches().catch(() => {});
-                }
-            } catch (_) {}
-
-            let launchedStore = false;
-            try {
-                const bridge = (typeof window !== 'undefined') ? window.NativeServiceBridge : null;
-                if (bridge && typeof bridge.openForceUpdateUrl === 'function') {
-                    bridge.openForceUpdateUrl(url);
-                    launchedStore = true;
-                } else if (bridge && typeof bridge.triggerImmediatePlayStoreUpdate === 'function') {
-                    bridge.triggerImmediatePlayStoreUpdate(url);
-                    launchedStore = true;
-                } else if (typeof window !== 'undefined' && typeof window.open === 'function') {
-                    window.open(url, '_blank', 'noopener,noreferrer');
-                    launchedStore = true;
-                }
-            } catch (bridgeErr) {
-                console.warn('⚠️ Error abriendo tienda en Android, ejecutando recarga limpia de respaldo:', bridgeErr);
-            }
-
-            if (!launchedStore) {
-                return _forceCleanReloadRedirect({
-                    button: btn,
-                    bypassLock: true,
-                    statusEl: note,
-                    loadingText: '⏳ Actualizando...',
-                    statusText: 'Limpiando caché y recargando la última versión...',
-                    timeoutMs: 2000
-                });
-            }
-
-            // Re-habilitar el botón tras 2.5s por si el chofer vuelve de Play Store sin finalizar aún
-            setTimeout(() => {
-                if (btn && document.body && document.body.contains(btn)) {
-                    if (btn.dataset) btn.dataset.updating = '0';
-                    btn.disabled = false;
-                    btn.textContent = '🚀 ACTUALIZAR AHORA';
-                    if (btn.style) btn.style.opacity = '1';
-                }
-            }, 2500);
             return;
         }
 
-        // Web / PWA o respaldo Capacitor sin Play Store:
-        // Desactivar botón -> "Actualizando..." -> limpiar SW + cachés (máx 2s) -> location.replace con ?v=
-        return _forceCleanReloadRedirect({
-            button: btn,
-            statusEl: note,
-            loadingText: '⏳ Actualizando...',
-            statusText: '🔄 Limpiando caché y recargando la última versión...',
-            timeoutMs: 2000
-        });
+        // Web / PWA: desregistrar todos los Service Workers, vaciar caches y recargar desde red
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = '⏳ Limpiando caché y actualizando...';
+        }
+        if (note) note.textContent = '🔄 Desregistrando Service Workers y borrando cachés antiguas...';
+
+        try {
+            if ('serviceWorker' in navigator) {
+                const regs = await navigator.serviceWorker.getRegistrations();
+                await Promise.all(regs.map(r => r.unregister()));
+            }
+        } catch (swErr) {
+            console.warn('⚠️ Error desregistrando Service Workers:', swErr);
+        }
+
+        try {
+            if ('caches' in window) {
+                const cacheKeys = await caches.keys();
+                await Promise.all(cacheKeys.map(k => caches.delete(k)));
+            }
+        } catch (cacheErr) {
+            console.warn('⚠️ Error borrando caches:', cacheErr);
+        }
+
+        try {
+            window.location.reload(true);
+        } catch (_) {
+            window.location.reload();
+        }
     }
 
     function previewForceUpdateModal(opts = {}) {
         const localVer = _getLocalAppVersion();
         const sampleMin = opts.minVersion || _bumpSemverPatch(localVer);
         const sampleMsg = opts.message || 'Vista previa del cartel obligatorio: incluye sonido de alerta, bloqueo total de pantalla y protección si el chofer está cargando un viaje o cobro.';
-        const sampleUrl = opts.url || DEFAULT_ANDROID_UPDATE_URL;
+        const sampleUrl = opts.url || 'https://play.google.com/store/apps/details?id=com.fleetadminpro.app';
         showForcedUpdateScreen(localVer, sampleMin, sampleUrl, sampleMsg, null, true);
     }
 
@@ -2783,7 +2658,10 @@ const App = (() => {
         const isEligible = user && (typeof Auth.isUserDriverEligible === 'function' ? Auth.isUserDriverEligible(user) : user.role === 'driver');
         if (!isEligible) return; // Reportar para conductores y admins con esChofer
 
-        const version = 'v' + _getLocalAppVersion();
+        let version = 'v' + LOCAL_APP_VERSION; // default
+        if (typeof window.NativeServiceBridge !== 'undefined') {
+            version = 'v' + window.NativeServiceBridge.getAppVersionName();
+        }
 
         const versionKey = `${user.id}:${version}`;
         if (localStorage.getItem('last_reported_app_version') === versionKey) {
@@ -2880,7 +2758,6 @@ const App = (() => {
             handleRemoteRestartSnapshot: (snap) => _latestRestartHandler ? _latestRestartHandler(snap) : Promise.resolve(),
             initRemoteRestartListener: _initRemoteRestartListener,
             checkForLiveAppUpdate,
-            checkAppVersion,
             performCleanHotReload: _performCleanHotReload,
             getPendingHotUpdateVersion: () => _pendingHotUpdateVersion
         }

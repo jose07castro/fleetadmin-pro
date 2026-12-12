@@ -2731,12 +2731,10 @@ const WhatsappBot = (() => {
             const { state, saveCreds } = await _firebaseAuthState();
             const { version } = await fetchLatestBaileysVersion();
             
-            // Caché en memoria de participantes (teléfono -> { jid, lid }) desde grupos compartidos
-            const _participantJidCache = global.__fleetWaParticipantCache || (global.__fleetWaParticipantCache = new Map());
-
             sock = makeWASocket({
                 version,
                 auth: state,
+                printQRInTerminal: true,
                 logger: P(),
                 browser: ['FleetAdmin Pro', 'MacOS', '20.0.04'],
                 connectTimeoutMs: 60000,
@@ -2905,29 +2903,12 @@ const WhatsappBot = (() => {
                             let cachedCount = 0;
                             const toSave = {};
                             for (const groupJid of Object.keys(participatingGroups || {})) {
-                                const grp = participatingGroups[groupJid];
-                                const subject = grp?.subject;
+                                const subject = participatingGroups[groupJid]?.subject;
                                 if (subject) {
                                     groupNameCache[groupJid] = subject;
                                     _syncGroupToSettings(groupJid, subject);
                                     toSave[groupJid.replace(/[^a-zA-Z0-9_-]/g, '_')] = { jid: groupJid, name: subject, updatedAt: Date.now() };
                                     cachedCount++;
-                                }
-                                if (Array.isArray(grp?.participants)) {
-                                    for (const p of grp.participants) {
-                                        const pnRaw = p?.phoneNumber || (!String(p?.id || '').endsWith('@lid') ? p?.id : '');
-                                        const digits = String(pnRaw || '').split('@')[0].split(':')[0].replace(/[^0-9]/g, '');
-                                        if (digits.length >= 8) {
-                                            const entry = {
-                                                jid: p?.phoneNumber || (!String(p?.id || '').endsWith('@lid') ? p?.id : `${digits}@s.whatsapp.net`),
-                                                lid: p?.lid || (String(p?.id || '').endsWith('@lid') ? p.id : null)
-                                            };
-                                            global.__fleetWaParticipantCache?.set(digits, entry);
-                                            if (digits.length >= 10) {
-                                                global.__fleetWaParticipantCache?.set(digits.slice(-10), entry);
-                                            }
-                                        }
-                                    }
                                 }
                             }
                             console.log(`✅ [GROUP-CACHE] Caché inicializado con ${cachedCount} grupos.`);
@@ -5468,132 +5449,8 @@ Si no hay movimientos financieros detectados, respondé: []`;
         };
     }
 
-    function _buildPhoneCandidates(targetPhone) {
-        const raw = String(targetPhone || '').trim();
-        if (!raw) return { directJid: null, candidates: [] };
-        if (raw.includes('@')) {
-            const directJid = raw.endsWith('@c.us') ? raw.replace(/@c\.us$/, '@s.whatsapp.net') : raw;
-            return { directJid, candidates: [] };
-        }
-        let digits = raw.replace(/[^0-9]/g, '');
-        if (!digits) return { directJid: null, candidates: [] };
-        if (digits.startsWith('00')) digits = digits.slice(2);
-        const base = (digits.startsWith('0') && digits.length >= 11) ? digits.slice(1) : digits;
-        const set = new Set();
-        if (base.startsWith('549')) {
-            set.add(base);
-            set.add('54' + base.slice(3));
-        } else if (base.startsWith('54')) {
-            set.add(base);
-            set.add('549' + base.slice(2));
-        } else if (base.startsWith('341') || base.length === 10) {
-            set.add('549' + base);
-            set.add('54' + base);
-            set.add(base);
-        } else {
-            set.add(base);
-        }
-        if (digits !== base) set.add(digits);
-        return { directJid: null, candidates: Array.from(set) };
-    }
-
-    async function _resolveTargetJids(targetPhone) {
-        const { directJid, candidates } = _buildPhoneCandidates(targetPhone);
-        if (directJid) {
-            return [directJid];
-        }
-        if (candidates.length === 0) return [];
-
-        const orderedJids = [];
-        const fallbackLids = [];
-        const pushUnique = (arr, jid) => {
-            if (jid && typeof jid === 'string' && !arr.includes(jid)) arr.push(jid);
-        };
-
-        // 1. Consulta oficial a WhatsApp (onWhatsApp) para confirmar formato exacto (549 vs 54)
-        try {
-            if (typeof sock?.onWhatsApp === 'function') {
-                const onWa = await sock.onWhatsApp(...candidates);
-                for (const item of (onWa || [])) {
-                    if (item?.exists && item?.jid) {
-                        pushUnique(orderedJids, item.jid);
-                        console.log(`📱 [RESOLVE-JID] ${targetPhone} verificado en WhatsApp como: ${item.jid}`);
-                    }
-                    if (item?.lid) pushUnique(fallbackLids, item.lid);
-                }
-            }
-        } catch (waErr) {
-            console.warn('⚠️ [ON-WHATSAPP] Falló validación de JID, usando candidatos directos:', waErr.message);
-        }
-
-        // 2. Candidatos PN estándar (@s.whatsapp.net)
-        for (const num of candidates) {
-            pushUnique(orderedJids, `${num}@s.whatsapp.net`);
-        }
-
-        // 3. Mapeos LID conocidos (signalRepository.lidMapping + caché de participantes en grupos)
-        try {
-            const lidMapStore = sock?.signalRepository?.lidMapping;
-            if (lidMapStore && typeof lidMapStore.getLIDForPN === 'function') {
-                for (const pnJid of [...orderedJids]) {
-                    if (pnJid.endsWith('@s.whatsapp.net')) {
-                        const mappedLid = await lidMapStore.getLIDForPN(pnJid).catch(() => null);
-                        if (mappedLid) pushUnique(fallbackLids, mappedLid);
-                    }
-                }
-            }
-        } catch (lidErr) {}
-
-        const pCache = global.__fleetWaParticipantCache;
-        if (pCache && pCache.size > 0) {
-            for (const num of candidates) {
-                const cached = pCache.get(num) || (num.length >= 10 ? pCache.get(num.slice(-10)) : null);
-                if (cached?.jid) pushUnique(orderedJids, cached.jid);
-                if (cached?.lid) pushUnique(fallbackLids, cached.lid);
-            }
-        }
-
-        for (const lid of fallbackLids) {
-            pushUnique(orderedJids, lid);
-        }
-        return orderedJids;
-    }
-
-    async function _sendWithCandidateJids(targetPhone, buildPayloads) {
-        const jids = await _resolveTargetJids(targetPhone);
-        if (jids.length === 0) {
-            const err = new Error('Teléfono o JID de destino inválido');
-            err.reasonCode = 'invalid_phone';
-            throw err;
-        }
-
-        let lastErr = null;
-        const attempts = [];
-        for (const candJid of jids) {
-            const payloads = buildPayloads(candJid);
-            for (const payload of payloads) {
-                try {
-                    const sentMsg = await sock.sendMessage(candJid, payload);
-                    if (sentMsg?.key && sentMsg?.message) {
-                        storeMessage(sentMsg.key, sentMsg.message);
-                    }
-                    return { sentMsg, targetJid: candJid, attempts };
-                } catch (sendErr) {
-                    lastErr = sendErr;
-                    attempts.push({ jid: candJid, error: sendErr?.message || String(sendErr) });
-                    console.warn(`⚠️ [SEND-ATTEMPT] Falló envío a ${candJid}: ${sendErr?.message}`);
-                }
-            }
-        }
-        if (lastErr) {
-            lastErr.triedJids = attempts;
-        }
-        throw lastErr || new Error('No se pudo enviar el mensaje a ningún candidato JID');
-    }
-
-    async function sendTextMessage(targetPhone, messageText, options = {}) {
-        const allowSystemGroup = Boolean(options && options.allowSystemGroup === true);
-        if (!allowSystemGroup && String(targetPhone).endsWith('@g.us') && _isGroupDeleted(targetPhone)) {
+    async function sendTextMessage(targetPhone, messageText) {
+        if (String(targetPhone).endsWith('@g.us') && _isGroupDeleted(targetPhone)) {
             console.warn(`🚫 [SEND-GROUP-BLOCKED] Intento de enviar mensaje a grupo eliminado: ${targetPhone}`);
             return { success: false, reason: 'group_deleted' };
         }
@@ -5602,12 +5459,41 @@ Si no hay movimientos financieros detectados, respondé: []`;
             return { success: false, reason: 'bot_disconnected' };
         }
         try {
-            const hasUrl = /https?:\/\//i.test(String(messageText || ''));
-            const { sentMsg, targetJid } = await _sendWithCandidateJids(targetPhone, () => {
-                const list = [{ text: messageText }];
-                if (hasUrl) list.push({ text: messageText, linkPreview: null });
-                return list;
-            });
+            let targetJid;
+            if (String(targetPhone).endsWith('@g.us')) {
+                targetJid = String(targetPhone).trim();
+                console.log(`👥 [SEND-GROUP] Enviando mensaje directo al grupo: ${targetJid}`);
+            } else {
+                let cleanNum = String(targetPhone).replace(/[^0-9]/g, '');
+                if (!cleanNum.startsWith('54') && cleanNum.startsWith('341')) {
+                    cleanNum = '549' + cleanNum;
+                }
+
+                // En Argentina, WhatsApp registra números como 549... o 54... (sin el 9).
+                // Usamos sock.onWhatsApp para consultar a los servidores de Meta cuál JID existe realmente.
+                targetJid = `${cleanNum}@s.whatsapp.net`;
+                try {
+                    const candidates = [cleanNum];
+                    if (cleanNum.startsWith('549')) {
+                        candidates.push('54' + cleanNum.slice(3));
+                    } else if (cleanNum.startsWith('54')) {
+                        candidates.push('549' + cleanNum.slice(2));
+                    }
+                    const onWa = await sock.onWhatsApp(...candidates);
+                    const found = onWa?.find(w => w.exists);
+                    if (found?.jid) {
+                        targetJid = found.jid;
+                        console.log(`📱 [RESOLVE-JID] ${targetPhone} verificado en WhatsApp como: ${targetJid}`);
+                    }
+                } catch(waErr) {
+                    console.warn('⚠️ [ON-WHATSAPP] Falló validación de JID, usando directo:', waErr.message);
+                }
+            }
+
+            const sentMsg = await sock.sendMessage(targetJid, { text: messageText });
+            if (sentMsg?.key && sentMsg?.message) {
+                storeMessage(sentMsg.key, sentMsg.message);
+            }
             console.log(`✉️ [SEND-TEXT] Mensaje enviado exitosamente a ${targetJid} (ID: ${sentMsg?.key?.id})`);
             if (db) {
                 db.ref('bot_debug_logs').push({
@@ -5618,22 +5504,18 @@ Si no hay movimientos financieros detectados, respondé: []`;
                     timestamp: Date.now()
                 }).catch(() => {});
             }
-            return { success: true, messageId: sentMsg?.key?.id, targetJid };
+            return { success: true, messageId: sentMsg?.key?.id };
         } catch(err) {
-            if (err?.reasonCode === 'invalid_phone') {
-                return { success: false, reason: 'invalid_phone' };
-            }
-            console.error('❌ [SEND-TEXT] Error enviando mensaje a WhatsApp:', err.message, err?.triedJids || '');
+            console.error('❌ [SEND-TEXT] Error enviando mensaje a WhatsApp:', err.message);
             if (db) {
                 db.ref('bot_debug_logs').push({
                     event: 'send_text_error',
                     targetPhone,
                     error: err.message,
-                    triedJids: err?.triedJids || null,
                     timestamp: Date.now()
                 }).catch(() => {});
             }
-            return { success: false, error: err.message, triedJids: err?.triedJids || [] };
+            return { success: false, error: err.message };
         }
     }
 
@@ -5643,20 +5525,42 @@ Si no hay movimientos financieros detectados, respondé: []`;
             return { success: false, reason: 'bot_disconnected' };
         }
         try {
-            const { sentMsg, targetJid } = await _sendWithCandidateJids(targetPhone, () => ([{
+            let cleanNum = String(targetPhone || '').replace(/[^0-9]/g, '');
+            if (!cleanNum) return { success: false, reason: 'invalid_phone' };
+            if (!cleanNum.startsWith('54') && cleanNum.length === 10) {
+                cleanNum = '549' + cleanNum;
+            }
+            let targetJid = `${cleanNum}@s.whatsapp.net`;
+            try {
+                const candidates = [cleanNum];
+                if (cleanNum.startsWith('549')) {
+                    candidates.push('54' + cleanNum.slice(3));
+                } else if (cleanNum.startsWith('54')) {
+                    candidates.push('549' + cleanNum.slice(2));
+                }
+                const onWa = await sock.onWhatsApp(...candidates);
+                const found = onWa?.find(w => w.exists);
+                if (found?.jid) {
+                    targetJid = found.jid;
+                }
+            } catch (waErr) {
+                console.warn('⚠️ [SEND-DOC] Falló validación JID, usando directo:', waErr.message);
+            }
+
+            const sentMsg = await sock.sendMessage(targetJid, {
                 document: buffer,
                 mimetype: mimeType || 'application/pdf',
                 fileName: fileName || 'Factura_C_Punto_Remis.pdf',
                 caption: caption || ''
-            }]));
+            });
+            if (sentMsg?.key && sentMsg?.message) {
+                storeMessage(sentMsg.key, sentMsg.message);
+            }
             console.log(`📄 [SEND-DOC] PDF enviado exitosamente a ${targetJid} (${fileName})`);
             return { success: true, messageId: sentMsg?.key?.id, targetJid };
         } catch (err) {
-            if (err?.reasonCode === 'invalid_phone') {
-                return { success: false, reason: 'invalid_phone' };
-            }
-            console.error('❌ [SEND-DOC] Error enviando documento por WhatsApp:', err.message, err?.triedJids || '');
-            return { success: false, error: err.message, triedJids: err?.triedJids || [] };
+            console.error('❌ [SEND-DOC] Error enviando documento por WhatsApp:', err.message);
+            return { success: false, error: err.message };
         }
     }
 
@@ -5685,7 +5589,6 @@ Si no hay movimientos financieros detectados, respondé: []`;
         getGroupCache: () => groupNameCache,
         sendTextMessage,
         sendDocumentMessage,
-        buildPhoneCandidates: _buildPhoneCandidates,
         emitMockMessage: (msg, type = 'notify') => {
             if (sock && sock.ev) {
                 try {
@@ -5912,7 +5815,6 @@ Si no hay movimientos financieros detectados, respondé: []`;
         getDiagnostics: () => ({
             connected: _isConnectedState,
             botNumber: sock?.user?.id ? sock.user.id.split(':')[0] : null,
-            botLid: sock?.user?.lid ? sock.user.lid.split(':')[0] : null,
             userName: sock?.user?.name || null,
             groupsCount: Object.keys(groupNameCache).length,
             sentinelEnabled: _sentinelEnabled,
@@ -5920,8 +5822,7 @@ Si no hay movimientos financieros detectados, respondé: []`;
             hasGeminiKey: !!getGeminiKey(),
             lastQr: _lastQrCode ? `https://api.qrserver.com/v1/create-qr-code/?data=${encodeURIComponent(_lastQrCode)}&size=400x400` : null,
             instanceId: INSTANCE_ID,
-            baileysVersion: (() => { try { return require('../../node_modules/@whiskeysockets/baileys/package.json').version; } catch (e) { return null; } })(),
-            version: '206aab8-v8'
+            version: '206aab8-v7'
         })
     };
 })();
