@@ -12,13 +12,13 @@ const FleetMapEngine = (() => {
             id: 'dark',
             icon: '🌙',
             label: 'Oscuro',
-            title: 'Vista Oscura (Esri Dark Gray)'
+            title: 'Vista Oscura HD (Calles Blancas)'
         },
         light: {
             id: 'light',
             icon: '☀️',
             label: 'Claro',
-            title: 'Vista Clara (Esri Calles)'
+            title: 'Vista Clara HD (OpenStreetMap)'
         },
         satellite: {
             id: 'satellite',
@@ -71,16 +71,6 @@ const FleetMapEngine = (() => {
         if (typeof L === 'undefined') return [];
         const clean = LAYER_META[layerId] ? layerId : 'dark';
 
-        if (clean === 'light') {
-            return [
-                L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
-                    maxNativeZoom: 19,
-                    maxZoom: 20,
-                    attribution: 'Tiles &copy; Esri'
-                })
-            ];
-        }
-
         if (clean === 'satellite') {
             return [
                 L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
@@ -92,29 +82,23 @@ const FleetMapEngine = (() => {
                     maxNativeZoom: 18,
                     maxZoom: 20,
                     pane: 'overlayPane',
-                    opacity: 0.92
+                    opacity: 0.95
                 }),
                 L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {
                     maxNativeZoom: 16,
                     maxZoom: 20,
                     pane: 'overlayPane',
-                    opacity: 0.92
+                    opacity: 0.95
                 })
             ];
         }
 
-        // 'dark' (default)
+        // 'dark' (default con filtro blanco/oscuro CSS sobre .leaflet-tile-pane) y 'light' (nativo OSM HD)
         return [
-            L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
-                maxNativeZoom: 16,
-                maxZoom: 19,
-                attribution: 'Tiles &copy; Esri'
-            }),
-            L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {
-                maxNativeZoom: 16,
-                maxZoom: 19,
-                pane: 'overlayPane',
-                opacity: 0.92
+            L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                maxNativeZoom: 19,
+                maxZoom: 20,
+                attribution: '&copy; OpenStreetMap'
             })
         ];
     }
@@ -133,6 +117,12 @@ const FleetMapEngine = (() => {
         nextLayers.forEach(tl => tl.addTo(leafletMap));
         leafletMap._fleetBaseLayers = nextLayers;
         leafletMap._fleetActiveLayer = clean;
+
+        const container = typeof leafletMap.getContainer === 'function' ? leafletMap.getContainer() : null;
+        if (container && container.classList) {
+            container.classList.toggle('fleet-map-dark-tiles', clean === 'dark');
+        }
+
         return clean;
     }
 

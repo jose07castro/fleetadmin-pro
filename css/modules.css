@@ -2494,6 +2494,20 @@
     border: none !important;
 }
 
+.fleet-map-dark-tiles {
+    background: #0b1120 !important;
+}
+
+.fleet-map-dark-tiles .leaflet-tile-pane {
+    filter: invert(93%) hue-rotate(180deg) brightness(96%) contrast(122%) saturate(85%);
+    -webkit-filter: invert(93%) hue-rotate(180deg) brightness(96%) contrast(122%) saturate(85%);
+}
+
+#live-map .leaflet-tile,
+#radarMap .leaflet-tile {
+    image-rendering: -webkit-optimize-contrast;
+}
+
 .fleet-map-layer-btn {
     display: inline-flex;
     align-items: center;
