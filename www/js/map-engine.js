@@ -12,13 +12,13 @@ const FleetMapEngine = (() => {
             id: 'dark',
             icon: '🌙',
             label: 'Oscuro',
-            title: 'Vista Oscura (CartoDB Dark Matter)'
+            title: 'Vista Oscura (Esri Dark Gray)'
         },
         light: {
             id: 'light',
             icon: '☀️',
             label: 'Claro',
-            title: 'Vista Clara (CartoDB Voyager)'
+            title: 'Vista Clara (Esri Calles)'
         },
         satellite: {
             id: 'satellite',
@@ -73,11 +73,10 @@ const FleetMapEngine = (() => {
 
         if (clean === 'light') {
             return [
-                L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-                    subdomains: 'abcd',
+                L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+                    maxNativeZoom: 19,
                     maxZoom: 20,
-                    detectRetina: true,
-                    attribution: '&copy; OpenStreetMap &copy; CARTO'
+                    attribution: 'Tiles &copy; Esri'
                 })
             ];
         }
@@ -85,14 +84,19 @@ const FleetMapEngine = (() => {
         if (clean === 'satellite') {
             return [
                 L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-                    maxZoom: 19,
-                    detectRetina: true,
+                    maxNativeZoom: 19,
+                    maxZoom: 20,
                     attribution: 'Tiles &copy; Esri'
                 }),
-                L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}{r}.png', {
-                    subdomains: 'abcd',
+                L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}', {
+                    maxNativeZoom: 18,
                     maxZoom: 20,
-                    detectRetina: true,
+                    pane: 'overlayPane',
+                    opacity: 0.92
+                }),
+                L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {
+                    maxNativeZoom: 16,
+                    maxZoom: 20,
                     pane: 'overlayPane',
                     opacity: 0.92
                 })
@@ -101,11 +105,16 @@ const FleetMapEngine = (() => {
 
         // 'dark' (default)
         return [
-            L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-                subdomains: 'abcd',
-                maxZoom: 20,
-                detectRetina: true,
-                attribution: '&copy; OpenStreetMap &copy; CARTO'
+            L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+                maxNativeZoom: 16,
+                maxZoom: 19,
+                attribution: 'Tiles &copy; Esri'
+            }),
+            L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {
+                maxNativeZoom: 16,
+                maxZoom: 19,
+                pane: 'overlayPane',
+                opacity: 0.92
             })
         ];
     }
@@ -154,9 +163,21 @@ const FleetMapEngine = (() => {
         applyLayer(leafletMap, initialLayer);
 
         // Asegurar render correcto cuando el contenedor termina animaciones de layout
-        setTimeout(() => {
+        const safeInvalidate = () => {
             try { leafletMap.invalidateSize(false); } catch (_) {}
-        }, 120);
+        };
+        setTimeout(safeInvalidate, 150);
+        setTimeout(safeInvalidate, 450);
+
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            const onResize = () => safeInvalidate();
+            window.addEventListener('resize', onResize);
+            if (typeof leafletMap.on === 'function') {
+                leafletMap.on('unload', () => {
+                    try { window.removeEventListener('resize', onResize); } catch (_) {}
+                });
+            }
+        }
 
         return leafletMap;
     }

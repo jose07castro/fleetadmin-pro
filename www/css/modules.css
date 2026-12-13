@@ -2478,7 +2478,12 @@
 .radar-map {
     flex: 1;
     width: 100%;
+    min-height: 360px;
     background: #0f172a;
+}
+
+#live-map {
+    min-height: 360px;
 }
 
 /* ============================================================ */

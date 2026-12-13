@@ -379,8 +379,15 @@ const RadarModule = (() => {
         for (const id of ids) {
             const m = _markers[id];
             try {
-                const proj = typeof m.getProjection === 'function' ? m.getProjection() : null;
-                const p = proj ? proj.fromLatLngToDivPixel(m.getPosition()) : null;
+                const lMap = typeof m.getMap === 'function' ? m.getMap() : null;
+                const pos = typeof m.getPosition === 'function' ? m.getPosition() : null;
+                let p = null;
+                if (lMap && typeof lMap.latLngToContainerPoint === 'function' && pos) {
+                    p = lMap.latLngToContainerPoint([pos.lat(), pos.lng()]);
+                } else {
+                    const proj = typeof m.getProjection === 'function' ? m.getProjection() : null;
+                    p = proj && pos ? proj.fromLatLngToDivPixel(pos) : null;
+                }
                 if (p && !isNaN(p.x) && !isNaN(p.y)) pixCoords[id] = { x: p.x, y: p.y };
             } catch (_) {}
         }
