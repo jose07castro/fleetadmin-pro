@@ -1106,7 +1106,11 @@ const ShiftsModule = (() => {
                     <td data-label="${I18n.t('shift_odometer_end')}">${s.endOdometer ? Units.formatDistance(s.endOdometer) : '-'}</td>
                     <td data-label="${I18n.t('shift_total_km')}">${s.endOdometer ? Units.formatDistance(s.endOdometer - s.startOdometer) : '-'}</td>
                     <td data-label="${I18n.t('shift_earnings')}">
-                        ${Auth.isOwner() ? `${I18n.t('unit_currency')}${(s.earnings || 0).toLocaleString()}${s.earningsNote ? `<div style="font-size:11px; color:var(--text-secondary); margin-top:2px;">📝 ${Components.escapeHTML(s.earningsNote)}</div>` : ''}` : '-'}
+                        ${Auth.isOwner() ? (
+                            s.earningsNote && !(Number(s.earnings) > 0)
+                                ? `<span style="font-weight:700; color:#fbbf24;">📝 ${Components.escapeHTML(s.earningsNote)}</span><div style="font-size:11px; color:var(--text-tertiary); margin-top:2px;">(${I18n.t('unit_currency')}0)</div>`
+                                : `${I18n.t('unit_currency')}${(Number(s.earnings) || 0).toLocaleString()}${s.earningsNote ? `<div style="font-size:11px; color:var(--text-secondary); margin-top:2px;">📝 ${Components.escapeHTML(s.earningsNote)}</div>` : ''}`
+                        ) : '-'}
                     </td>
                     <td data-label="📷">
                         ${s.earningsPhoto ? `<button class="btn btn-ghost btn-sm" onclick="ShiftsModule.previewPhoto('${s.id}')" title="Ver captura">👁️</button>` : '-'}
@@ -1593,9 +1597,7 @@ const ShiftsModule = (() => {
             shift.endOdometer = odometerKm;
             shift.endOdometerPhoto = odoPhoto ? 'migrated' : null;
             shift.earnings = earnings;
-            if (endCheck.earningsNote) {
-                shift.earningsNote = endCheck.earningsNote;
-            }
+            shift.earningsNote = endCheck.earningsNote ? endCheck.earningsNote : null;
             shift.earningsPhoto = earningsPhoto ? 'migrated' : null;
             shift.driverName = Auth.getUserName();
             // Persistir nombre del vehículo si no existe aún
@@ -1869,7 +1871,9 @@ const ShiftsModule = (() => {
         const endOdo = shift.endOdometer || '';
         const startTimeStr = toLocalDatetime(shift.startTime);
         const endTimeStr = shift.endTime ? toLocalDatetime(shift.endTime) : '';
-        const earningsStr = shift.earnings || '';
+        const earningsStr = shift.earningsNote
+            ? Components.escapeHTML(shift.earningsNote)
+            : ((shift.earnings !== undefined && shift.earnings !== null && shift.earnings !== '') ? String(shift.earnings) : '');
 
 
 
@@ -1910,8 +1914,8 @@ const ShiftsModule = (() => {
                 <small class="form-help">Dejar en blanco si el turno sigue Activo.</small>
             </div>
             <div class="form-group">
-                <label class="form-label">${I18n.t('shift_earnings')}</label>
-                <input type="text" inputmode="text" id="editShiftEarnings" class="form-input" value="${earningsStr}" oninput="ShiftsModule.validateEditKm()" style="background:#ffffff !important; color:#000000 !important; font-size:20px !important; font-weight:900 !important; border:2px solid #000000 !important;">
+                <label class="form-label">${I18n.t('shift_earnings')} (${I18n.t('unit_currency')} — Podés escribir monto o texto)</label>
+                <input type="text" inputmode="text" id="editShiftEarnings" class="form-input" value="${earningsStr}" placeholder="Ej: 60000 o franco" oninput="ShiftsModule.validateEditKm()" style="background:#ffffff !important; color:#000000 !important; font-size:20px !important; font-weight:900 !important; border:2px solid #000000 !important;">
                 <div id="editShiftEarningsPreview" style="margin-top:6px; font-size:13px; font-weight:700; color:#34d399;"></div>
             </div>
             <div id="editShiftWarnings" style="display:none; color:#f59e0b; font-size:13px; font-weight:700; margin:6px 0 12px; padding:10px 12px; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.45); border-radius:8px; line-height:1.45;"></div>
@@ -1933,7 +1937,8 @@ const ShiftsModule = (() => {
         const odoStart = _parseOdometerValue(document.getElementById('editShiftOdoStart')?.value);
         const odoEnd = _parseOdometerValue(document.getElementById('editShiftOdoEnd')?.value);
         const rawEarnings = document.getElementById('editShiftEarnings')?.value;
-        const parsedEarnings = _parseEarningsARS(rawEarnings);
+        const parsedEarn = _parseEarningsInput(rawEarnings);
+        const parsedEarnings = parsedEarn.amount;
         const errorEl = document.getElementById('editKmError');
         const warnEl = document.getElementById('editShiftWarnings');
         const earnPreviewEl = document.getElementById('editShiftEarningsPreview');
@@ -1941,9 +1946,19 @@ const ShiftsModule = (() => {
         const odoEndInput = document.getElementById('editShiftOdoEnd');
 
         if (earnPreviewEl) {
-            earnPreviewEl.textContent = (!isNaN(parsedEarnings) && parsedEarnings >= 0)
-                ? `💵 Monto a registrar: ${_formatMoneyAR(parsedEarnings)}`
-                : '';
+            if (!parsedEarn.rawText) {
+                earnPreviewEl.textContent = '';
+            } else if (parsedEarn.hasLetters) {
+                if (!isNaN(parsedEarnings) && parsedEarnings > 0) {
+                    earnPreviewEl.textContent = `💵 Monto a registrar: ${_formatMoneyAR(parsedEarnings)} — 📝 "${parsedEarn.rawText}"`;
+                } else {
+                    earnPreviewEl.textContent = `📝 Detalle a registrar: "${parsedEarn.rawText}" ($0 numérico)`;
+                }
+            } else if (!isNaN(parsedEarnings) && parsedEarnings >= 0) {
+                earnPreviewEl.textContent = `💵 Monto a registrar: ${_formatMoneyAR(parsedEarnings)}`;
+            } else {
+                earnPreviewEl.textContent = '';
+            }
         }
 
         if (!isNaN(odoStart) && !isNaN(odoEnd) && odoEnd < odoStart) {
@@ -1971,7 +1986,7 @@ const ShiftsModule = (() => {
             if (!isNaN(odoStart) && !isNaN(odoEnd) && odoEnd >= odoStart && (odoEnd - odoStart) > MAX_SHIFT_KM) {
                 warnings.push(`⚠️ Advertencia: el kilometraje recorrido (${_formatKmAR(odoEnd - odoStart)} km) supera el límite habitual de ${MAX_SHIFT_KM} km por turno.`);
             }
-            if (rawEarnings !== undefined && String(rawEarnings).trim() !== '' && !isNaN(parsedEarnings) && parsedEarnings < MIN_SHIFT_EARNINGS) {
+            if (!parsedEarn.hasLetters && parsedEarn.rawText !== '' && !isNaN(parsedEarnings) && parsedEarnings < MIN_SHIFT_EARNINGS) {
                 warnings.push(`⚠️ Advertencia: el monto ingresado (${_formatMoneyAR(parsedEarnings)}) es menor a $${_formatKmAR(MIN_SHIFT_EARNINGS)}.`);
             }
             if (warnings.length > 0) {
@@ -1993,7 +2008,8 @@ const ShiftsModule = (() => {
         const odoEnd = _parseOdometerValue(document.getElementById('editShiftOdoEnd').value);
         const startTime = document.getElementById('editShiftStartTime').value;
         const endTime = document.getElementById('editShiftEndTime').value;
-        const earnings = _parseEarningsARS(document.getElementById('editShiftEarnings').value);
+        const rawEarningsVal = document.getElementById('editShiftEarnings')?.value;
+        const parsedEarn = _parseEarningsInput(rawEarningsVal);
         const driverName = document.getElementById('editShiftDriverName')?.value.trim();
 
         // Validar que KM final >= KM inicial
@@ -2006,7 +2022,17 @@ const ShiftsModule = (() => {
         if (!isNaN(odoEnd)) shift.endOdometer = odoEnd;
         if (startTime) shift.startTime = new Date(startTime).toISOString();
         if (endTime) shift.endTime = new Date(endTime).toISOString();
-        if (!isNaN(earnings) && earnings >= 0) shift.earnings = earnings;
+
+        if (parsedEarn.hasLetters) {
+            shift.earningsNote = parsedEarn.rawText;
+            shift.earnings = (!isNaN(parsedEarn.amount) && parsedEarn.amount >= 0) ? parsedEarn.amount : 0;
+        } else if (!isNaN(parsedEarn.amount) && parsedEarn.amount >= 0) {
+            shift.earnings = parsedEarn.amount;
+            shift.earningsNote = null;
+        } else if (parsedEarn.rawText === '') {
+            shift.earnings = 0;
+            shift.earningsNote = null;
+        }
 
         // Guardar nombre del conductor — SIEMPRE usar displayName de Firebase Auth
         const authUser = typeof firebase !== 'undefined' && firebase.auth && firebase.auth().currentUser;
