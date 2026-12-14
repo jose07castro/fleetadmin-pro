@@ -1,6 +1,6 @@
 /* ============================================
    FleetAdmin Pro — Radar GPS en Tiempo Real (v111)
-   Mapa fullscreen con Leaflet.js + Firebase RTDB
+   Mapa fullscreen con MapLibre GL JS + OpenFreeMap + Firebase RTDB
    - Botón "Desplegar Mapa" en dashboard
    - Tracking GPS con watchPosition + intervalo 20s
    - Marcadores de auto por cada chofer activo
@@ -114,7 +114,7 @@ const RadarModule = (() => {
             container.classList.add('radar-visible');
         });
 
-        // Init Leaflet map
+        // Init MapLibre vector map
         _initMap();
 
         // Start listening to driver positions
@@ -178,11 +178,11 @@ const RadarModule = (() => {
         }
     }
 
-    // ============ LEAFLET MAP INIT ============
+    // ============ MAPLIBRE VECTOR MAP INIT ============
 
     function _initMap() {
-        if (typeof L === 'undefined' || typeof FleetMapEngine === 'undefined') {
-            console.warn('[RADAR] Leaflet no está cargado todavía. Reintentando en 200ms...');
+        if (typeof maplibregl === 'undefined' || typeof FleetMapEngine === 'undefined') {
+            console.warn('[RADAR] MapLibre GL no está cargado todavía. Reintentando en 200ms...');
             setTimeout(_initMap, 200);
             return;
         }
@@ -1166,7 +1166,7 @@ const RadarModule = (() => {
         if (positions.length === 1) {
             _map.setView([positions[0].lat(), positions[0].lng()], 15);
         } else {
-            const bounds = L.latLngBounds(positions.map(p => [p.lat(), p.lng()]));
+            const bounds = FleetMapEngine.createLatLngBounds(positions);
             _map.fitBounds(bounds, { padding: [40, 40], maxZoom: 16 });
         }
 

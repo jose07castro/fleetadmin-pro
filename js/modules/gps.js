@@ -24,7 +24,7 @@ const GPSModule = (() => {
             .sort((a, b) => new Date(b.timestamp || b.createdAt) - new Date(a.timestamp || a.createdAt))
             .slice(0, 30);
 
-        // Motor de mapas gratuito Leaflet + selector de capas
+        // Motor de mapas vectorial MapLibre + OpenFreeMap + selector de capas
         setTimeout(() => _initMap(), 200);
 
         return `
@@ -104,7 +104,7 @@ const GPSModule = (() => {
     // VISTA PARA CONDUCTORES: Mapa en Vivo y Alertas
     // =============================================
     function _renderDriverMap() {
-        // Motor de mapas gratuito Leaflet + selector de capas
+        // Motor de mapas vectorial MapLibre + OpenFreeMap + selector de capas
         setTimeout(() => _initMap(), 200);
 
         return `
@@ -195,8 +195,8 @@ const GPSModule = (() => {
         // Limpiar estado previo (watchers, intervals, listeners y marcadores huérfanos)
         cleanup();
 
-        if (typeof L === 'undefined' || typeof FleetMapEngine === 'undefined') {
-            console.warn('[GPS] Leaflet / FleetMapEngine cargando, reintentando en 200ms...');
+        if (typeof maplibregl === 'undefined' || typeof FleetMapEngine === 'undefined') {
+            console.warn('[GPS] MapLibre GL / FleetMapEngine cargando, reintentando en 200ms...');
             setTimeout(() => _initMap(), 200);
             return;
         }
@@ -215,9 +215,6 @@ const GPSModule = (() => {
             zoomControl: true,
             layerId: _mapStyle
         });
-        if (map && map.zoomControl && typeof map.zoomControl.setPosition === 'function') {
-            map.zoomControl.setPosition('topleft');
-        }
         FleetMapEngine.updateSwitcherButton('gpsMapStyleBtn', _mapStyle);
 
         map.on('zoomend', () => {
