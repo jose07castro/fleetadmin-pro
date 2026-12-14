@@ -696,16 +696,6 @@ const CopilotModule = (() => {
         "tipoHomologacion": "OFICIAL_NACIONAL_PROVINCIAL"
     },
     {
-        "id": "radar_rosario_57",
-        "name": "Av. Pellegrini y Corrientes",
-        "lat": -32.956531,
-        "lng": -60.645082,
-        "limit": 60,
-        "desc": "Cruce en rojo",
-        "address": "PELLEGRINI CARLOS Y CORRIENTES",
-        "tipoHomologacion": "OFICIAL_NACIONAL_PROVINCIAL"
-    },
-    {
         "id": "radar_rosario_58",
         "name": "Bv. Oroño y Av. Uriburu",
         "lat": -32.991421,
@@ -916,21 +906,6 @@ const CopilotModule = (() => {
         "validHeadings": [
             140,
             320
-        ],
-        "tipoHomologacion": "OFICIAL_NACIONAL_PROVINCIAL"
-    },
-    {
-        "id": "radar_circ_5",
-        "name": "Av. Circunvalación y Baigorria",
-        "address": "Av. Circunvalación (RN A008) y Baigorria, Rosario",
-        "lat": -32.889165,
-        "lng": -60.716124,
-        "limit": 100,
-        "desc": "Radar de velocidad fija Circunvalación",
-        "type": "speed_camera",
-        "validHeadings": [
-            36,
-            216
         ],
         "tipoHomologacion": "OFICIAL_NACIONAL_PROVINCIAL"
     },
@@ -2701,21 +2676,6 @@ const CopilotModule = (() => {
         "validHeadings": [
             8,
             188
-        ],
-        "tipoHomologacion": "OFICIAL_NACIONAL_PROVINCIAL"
-    },
-    {
-        "id": "radar_ap01_gbaigorria_0",
-        "name": "AP 01 km 0 (Granadero Baigorria)",
-        "address": "Autopista Rosario - Santa Fe km 0, Granadero Baigorria",
-        "lat": -32.870832,
-        "lng": -60.721057,
-        "limit": 80,
-        "desc": "Fotomulta ingreso Autopista Rosario - Santa Fe (APSV)",
-        "type": "speed_camera",
-        "validHeadings": [
-            131,
-            311
         ],
         "tipoHomologacion": "OFICIAL_NACIONAL_PROVINCIAL"
     },

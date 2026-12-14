@@ -1728,12 +1728,15 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                     freshAlertsMap.put(id, alert);
                     loadedCount++;
 
-                    // Alerta reciente usando tiempo corregido por .info/serverTimeOffset (evita descartes por reloj del celular)
+                    // [CRITICAL SHIELD] Alerta reciente usando tiempo corregido por .info/serverTimeOffset.
+                    // Si el servicio acaba de iniciar, admitir alertas nuevas dentro de los últimos 3 minutos (180s)
+                    // para no perder avisos emitidos justo antes de abrir/reanudar la app o por FCM.
                     long ageMs = alert.timestamp > 0 ? (now - alert.timestamp) : 0L;
                     long adjustedServiceStart = serviceStartTime + serverTimeOffsetMs;
+                    boolean isRecentInStartupWindow = (ageMs >= -120000L && ageMs <= 180000L);
                     boolean isNewOrRecent = alert.timestamp > 0
                         && (ageMs >= -120000L && ageMs <= 600000L)
-                        && (alert.timestamp >= adjustedServiceStart - 30000L || hasCompletedInitialAlertSync);
+                        && (alert.timestamp >= adjustedServiceStart - 30000L || hasCompletedInitialAlertSync || isRecentInStartupWindow);
 
                     // Cooldown por ubicación/tipo para evitar que 2 alertas con distinto id disparen doble aviso
                     String locKey = (location != null ? location : "") + "_" + (type != null ? type : "");

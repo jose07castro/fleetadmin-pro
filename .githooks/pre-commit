@@ -1,0 +1,9 @@
+#!/bin/sh
+echo "🛡️ Verificando blindaje crítico de alertas de operativos y paridad Web/Android..."
+npm run test:shield
+if [ $? -ne 0 ]; then
+  echo ""
+  echo "❌ COMMIT BLOQUEADO: Falló la verificación de blindaje (npm run test:shield)."
+  echo "   Corregí la ruptura en alertas, Baileys o paridad Web/Android antes de commitear."
+  exit 1
+fi

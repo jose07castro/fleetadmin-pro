@@ -1,6 +1,8 @@
 /* =========================================================================
    FleetAdmin Pro — Agente Centinela IA (Google Gemini 2.5 Flash)
    Procesa, clasifica y despacha alertas viales en tiempo real usando el SDK oficial @google/genai.
+   [CRITICAL SHIELD] NO quitar dispatchAlert -> global_traffic_alerts ni canal FCM fleet_traffic_alerts_high.
+   Antes de commitear ejecutar: npm run test:shield
    ========================================================================= */
 
 require('dotenv').config();

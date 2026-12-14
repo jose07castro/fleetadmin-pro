@@ -1,7 +1,10 @@
 /* ============================================
-   FleetAdmin Pro — Módulo de Detección de Alertas (v120)
+   FleetAdmin Pro — Módulo de Detección de Alertas (v120+)
    Detección de "lunfardo rosarino" y geocodificación
    de operativos en tiempo real.
+   [CRITICAL SHIELD] NO alterar ALERT_COVERAGE_RADIUS_METERS (50000m), Haversine R=6371e3,
+   .info/serverTimeOffset ni listeners global_traffic_alerts + fleets/{id}/traffic_alerts.
+   Antes de commitear ejecutar: npm run test:shield
    ============================================ */
 
     const TrafficAlerts = (() => {

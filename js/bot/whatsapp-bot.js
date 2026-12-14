@@ -1,7 +1,9 @@
 /* ============================================
-   FleetAdmin Pro — WhatsApp Bot Worker (v201 - Baileys Fix)
+   FleetAdmin Pro — WhatsApp Bot Worker (Baileys >= 7.2.0)
    Escucha grupos de Rosario, detecta operativos y sincroniza con Firebase.
-   Usa Baileys (ultra-liviano, sin navegador).
+   [CRITICAL SHIELD] NO bajar Baileys a 6.x (rompe grupos @lid). NO quitar
+   escritura a global_traffic_alerts ni canal FCM fleet_traffic_alerts_high.
+   Antes de commitear ejecutar: npm run test:shield
    ============================================ */
 
 const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, Browsers, proto } = require('@whiskeysockets/baileys');
@@ -3043,7 +3045,11 @@ const WhatsappBot = (() => {
                     // Identificación garantizada de grupo (validado @g.us)
                     const isGroupEarly = true;
                     const remitente = msg.key?.participant || jid || 'Desconocido';
-                    let nombreGrupo = groupNameCache[jid] || 'Grupo Desconocido';
+                    const confFallbackName = (groupConf && groupConf.name && groupConf.name !== jid) ? groupConf.name : null;
+                    let nombreGrupo = groupNameCache[jid] || confFallbackName || 'Grupo Desconocido';
+                    if (confFallbackName && !groupNameCache[jid]) {
+                        groupNameCache[jid] = confFallbackName;
+                    }
 
                     // Log obligatorio solicitado por el usuario:
                     console.log("[MSG-IN] Mensaje recibido de: " + remitente + " en grupo: " + nombreGrupo);
@@ -3114,7 +3120,8 @@ const WhatsappBot = (() => {
                     const isFromTrustedAdmin = isFromMe || _isTrustedAdmin(senderJid) || _isTrustedAdmin(jid);
 
                     // Extraer contexto del grupo (con fallback inteligente y cache)
-                    let groupName = isGroup ? (groupNameCache[jid] || nombreGrupo || 'Grupo Desconocido') : (isFromTrustedAdmin ? 'Admin Privado' : 'Chat Privado');
+                    const knownGroupName = groupNameCache[jid] || ((groupConf && groupConf.name && groupConf.name !== jid) ? groupConf.name : null);
+                    let groupName = isGroup ? (knownGroupName || nombreGrupo || 'Grupo Desconocido') : (isFromTrustedAdmin ? 'Admin Privado' : 'Chat Privado');
                     if (isGroup) {
                         if (groupNameCache[jid]) {
                             groupName = groupNameCache[jid];
@@ -3126,11 +3133,12 @@ const WhatsappBot = (() => {
                                     groupName = groupInfo.subject;
                                     groupNameCache[jid] = groupName;
                                     nombreGrupo = groupName;
+                                    _syncGroupToSettings(jid, groupName);
                                     console.log(`💾 [GROUP-CACHE] Nombre guardado: ${jid?.substring(0,15)}... -> "${groupName}"`);
                                 }
                             } catch(ge) {
                                 console.warn(`⚠️ [GROUP] No se pudo obtener metadatos del grupo ${jid?.substring(0,20)}: ${ge.message}`);
-                                groupName = 'Grupo Desconocido';
+                                groupName = knownGroupName || 'Grupo Desconocido';
                             }
                         }
                     }

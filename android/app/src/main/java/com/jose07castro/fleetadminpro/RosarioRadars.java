@@ -9,7 +9,7 @@ import java.util.List;
  * - Rosario y Av. Circunvalación RN A008
  * - Corredores Nacionales y Provinciales: RN 9, AU 9, RN 1V09, RN 33, RN 34, RN 11, RN 174, RN A012, AP 01, RN 19, RN 8, RN 7, RN 12, RN 14, RN 168, RP 21
  * - Incluye clasificación jurisdiccional tipoHomologacion (OFICIAL_NACIONAL_PROVINCIAL / COMUNAL_CUESTIONADO)
- * Total: 254 puntos GPS (211 oficiales, 43 comunales cuestionados).
+ * Total: 251 puntos GPS (208 oficiales, 43 comunales cuestionados).
  * Sincronizado exactamente con data/static_radars.json y CopilotModule (copilot.js).
  */
 public class RosarioRadars {
@@ -63,7 +63,7 @@ public class RosarioRadars {
     public static final java.util.Map<String, StaticRadar> BY_ID;
 
     static {
-        List<StaticRadar> list = new ArrayList<>(254);
+        List<StaticRadar> list = new ArrayList<>(251);
         list.add(new StaticRadar("radar_rosario_1", "España y San Lorenzo", -32.942635, -60.645948, 40, "Cruce en rojo / Senda peatonal", null, HOMOLOGACION_OFICIAL));
         list.add(new StaticRadar("radar_rosario_2", "Mendoza y Av. Provincias Unidas", -32.940218, -60.712617, 40, "Cruce en rojo / Senda peatonal", null, HOMOLOGACION_OFICIAL));
         list.add(new StaticRadar("radar_rosario_3", "Laprida 850", -32.947905, -60.634233, 40, "Cruce en rojo / Senda peatonal", null, HOMOLOGACION_OFICIAL));
@@ -119,7 +119,6 @@ public class RosarioRadars {
         list.add(new StaticRadar("radar_rosario_54", "Bv. Avellaneda y Av. Carballo", -32.921979, -60.674815, 60, "Cruce en rojo", null, HOMOLOGACION_OFICIAL));
         list.add(new StaticRadar("radar_rosario_55", "Av. Belgrano y Raúl Domínguez", -32.949759, -60.628175, 60, "Cruce en rojo", null, HOMOLOGACION_OFICIAL));
         list.add(new StaticRadar("radar_rosario_56", "Av. Francia y Av. Presidente Perón", -32.955902, -60.669142, 60, "Cruce en rojo", null, HOMOLOGACION_OFICIAL));
-        list.add(new StaticRadar("radar_rosario_57", "Av. Pellegrini y Corrientes", -32.956531, -60.645082, 60, "Cruce en rojo", null, HOMOLOGACION_OFICIAL));
         list.add(new StaticRadar("radar_rosario_58", "Bv. Oroño y Av. Uriburu", -32.991421, -60.6654, 60, "Cruce en rojo", null, HOMOLOGACION_OFICIAL));
         list.add(new StaticRadar("radar_rosario_59", "Av. Presidente Perón y Av. Provincias Unidas", -32.967948, -60.711484, 60, "Cruce en rojo", null, HOMOLOGACION_OFICIAL));
         list.add(new StaticRadar("radar_rosario_60", "Av. San Martín y Av. Uriburu", -32.990667, -60.64669, 60, "Cruce en rojo", null, HOMOLOGACION_OFICIAL));
@@ -140,7 +139,6 @@ public class RosarioRadars {
         list.add(new StaticRadar("radar_rosario_segui_francia", "Bv. Seguí entre Vera Mujica y Av. Francia", -32.97412, -60.67444, 60, "Control de velocidad / Cruce semafórico", new int[]{45, 225}, HOMOLOGACION_OFICIAL));
         list.add(new StaticRadar("radar_circ_ovidio_lagos", "Av. Circunvalación y Av. Ovidio Lagos", -33.007862, -60.677186, 100, "Radar de velocidad fija Circunvalación", new int[]{124, 304}, HOMOLOGACION_OFICIAL));
         list.add(new StaticRadar("radar_circ_3", "Av. Circunvalación y Av. Uriburu", -32.992051, -60.701986, 100, "Radar de velocidad fija Circunvalación", new int[]{140, 320}, HOMOLOGACION_OFICIAL));
-        list.add(new StaticRadar("radar_circ_5", "Av. Circunvalación y Baigorria", -32.889165, -60.716124, 100, "Radar de velocidad fija Circunvalación", new int[]{36, 216}, HOMOLOGACION_OFICIAL));
         list.add(new StaticRadar("radar_circ_6", "Autopista Rosario - Bs As (Ingreso Av. Circunvalación)", -33.031992, -60.663541, 70, "Radar ingreso a Rosario", new int[]{178, 358}, HOMOLOGACION_OFICIAL));
         list.add(new StaticRadar("radar_rn174_islas_9", "RN 174 km 9 (Puente Rosario - Victoria)", -32.856231, -60.612764, 80, "Fotomulta fija oficial ANSV / Vialidad Nacional", new int[]{60, 240}, HOMOLOGACION_OFICIAL));
         list.add(new StaticRadar("radar_rn174_islas_20", "RN 174 km 20 (Zona Islas Rosario - Victoria)", -32.805299, -60.512105, 80, "Fotomulta fija oficial ANSV / Vialidad Nacional", new int[]{62, 242}, HOMOLOGACION_OFICIAL));
@@ -259,7 +257,6 @@ public class RosarioRadars {
         list.add(new StaticRadar("radar_rn11_malabrigo_750", "RN 11 km 748 (Malabrigo)", -29.357157, -59.965232, 60, "Fotomulta travesía urbana Malabrigo (APSV)", new int[]{63, 243}, HOMOLOGACION_OFICIAL));
         list.add(new StaticRadar("radar_rn11_reconquista_789", "RN 11 km 788 (Reconquista)", -29.142993, -59.656, 60, "Fotomulta travesía urbana Reconquista homologada APSV / ANSV", new int[]{7, 187}, HOMOLOGACION_OFICIAL));
         list.add(new StaticRadar("radar_rn11_avellaneda_794", "RN 11 km 795 (Avellaneda Norte)", -29.072037, -59.620158, 60, "Fotomulta fija RN 11 homologada APSV / ANSV", new int[]{8, 188}, HOMOLOGACION_OFICIAL));
-        list.add(new StaticRadar("radar_ap01_gbaigorria_0", "AP 01 km 0 (Granadero Baigorria)", -32.870832, -60.721057, 80, "Fotomulta ingreso Autopista Rosario - Santa Fe (APSV)", new int[]{131, 311}, HOMOLOGACION_OFICIAL));
         list.add(new StaticRadar("radar_ap01_slorenzo_14", "AP 01 km 14 (San Lorenzo Sur)", -32.761587, -60.75353, 130, "Fotomulta fija Autopista AP 01 homologada APSV", new int[]{161, 341}, HOMOLOGACION_OFICIAL));
         list.add(new StaticRadar("radar_ap01_slorenzo_22", "AP 01 km 22 (San Lorenzo Norte)", -32.707349, -60.779384, 130, "Fotomulta fija Autopista AP 01 homologada APSV", new int[]{148, 328}, HOMOLOGACION_OFICIAL));
         list.add(new StaticRadar("radar_ap01_timbues_28", "AP 01 km 28 (Timbúes)", -32.664996, -60.815158, 130, "Fotomulta fija Autopista AP 01 homologada APSV", new int[]{151, 331}, HOMOLOGACION_OFICIAL));
