@@ -122,7 +122,7 @@ window.DashboardModule = (() => {
             const annActive = !!annData?.bannerActive;
             const annOwnerText = annOwnerData?.bannerText || '';
             const annOwnerActive = !!annOwnerData?.bannerActive;
-            const currentAppVer = window.APP_VERSION || '1.2.270';
+            const currentAppVer = window.APP_VERSION || '1.2.271';
             const vcMinWeb = vcData?.min_version_web || currentAppVer;
             const vcMinAndroid = vcData?.min_version_android || '1.2.245';
             const vcUpdateMsg = vcData?.update_message || 'Mejoras críticas de rendimiento, rastreo GPS en tiempo real y estabilidad general.';
@@ -296,7 +296,7 @@ window.DashboardModule = (() => {
                                 <div class="form-group" style="margin-bottom:0;">
                                     <label class="form-label">Versión mínima Web / PWA</label>
                                     <div style="display:flex; gap:6px;">
-                                        <input type="text" class="form-input" id="vcMinWeb" value="${vcMinWeb.replace(/"/g, '&quot;')}" placeholder="Ej: 1.2.270" style="font-weight:700;">
+                                        <input type="text" class="form-input" id="vcMinWeb" value="${vcMinWeb.replace(/"/g, '&quot;')}" placeholder="Ej: 1.2.271" style="font-weight:700;">
                                         <button type="button" class="btn btn-sm" style="background:var(--bg-tertiary); border:1px solid var(--border-color);" onclick="DashboardModule.bumpVersionInput('vcMinWeb')" title="Subir versión +1">+1</button>
                                     </div>
                                 </div>
@@ -633,6 +633,7 @@ window.DashboardModule = (() => {
             activities.push({
                 type: 'shift',
                 id: s.id,
+                isActive: s.status === 'active',
                 date: s.startTime,
                 icon: '⏱️',
                 text: `Turno de <strong>${driverName}</strong>`,
@@ -674,7 +675,8 @@ window.DashboardModule = (() => {
                         </div>
                         <span class="badge ${a.badge}" style="flex-shrink:0;">${a.badgeText}</span>
                         ${Auth.isOwner() && a.type === 'shift' ? `
-                        <div style="display:flex; gap:var(--space-2); flex-shrink:0;">
+                        <div style="display:flex; gap:var(--space-2); flex-shrink:0; align-items:center;">
+                            ${a.isActive ? `<button class="btn btn-icon btn-warning" onclick="ShiftsModule.openAdminCloseShiftModal('${a.id}')" title="Cerrar Turno Manualmente" style="padding:6px 8px; font-size:13px; min-width:32px; font-weight:700;">🔒</button>` : ''}
                             <button class="btn btn-icon btn-primary" onclick="ShiftsModule.editShift('${a.id}')" title="Editar" style="padding:6px; font-size:14px; min-width:32px;">✏️</button>
                             <button class="btn btn-icon btn-danger" onclick="ShiftsModule.deleteShift('${a.id}')" title="Eliminar" style="padding:6px; font-size:14px; min-width:32px;">🗑️</button>
                         </div>
@@ -704,10 +706,19 @@ window.DashboardModule = (() => {
         } catch(e) {}
 
         let positionsMap = {};
+        let activeShiftByDriver = {};
         try {
             if (typeof firebase !== 'undefined' && firebase.database) {
                 const posSnap = await firebase.database().ref('driver_positions').once('value');
                 positionsMap = posSnap.val() || {};
+            }
+            const activeShiftsList = await DB.getActiveShifts().catch(() => []);
+            if (Array.isArray(activeShiftsList)) {
+                for (const s of activeShiftsList) {
+                    if (s && s.status === 'active' && s.driverId) {
+                        activeShiftByDriver[String(s.driverId)] = s;
+                    }
+                }
             }
         } catch (e) {}
 
@@ -717,6 +728,7 @@ window.DashboardModule = (() => {
             const initial = safeName[0] ? safeName[0].toUpperCase() : '?';
             const isSuperAdmin = superAdminId && (u.globalId === superAdminId || u.id === superAdminId);
             const userVer = u.appVersion || positionsMap[u.id]?.appVersion || positionsMap[u.globalId]?.appVersion || 'Desconocida';
+            const activeShift = activeShiftByDriver[String(u.id)] || (u.globalId ? activeShiftByDriver[String(u.globalId)] : null) || null;
 
             // Delete button: Super Admin gets badge, everyone else gets trash button
             let deleteAction = '';
@@ -751,7 +763,8 @@ window.DashboardModule = (() => {
                         ` : ''}
                     </div>
                 </div>
-                <div style="display:flex; gap:var(--space-2); align-items:center;">
+                <div style="display:flex; gap:var(--space-2); align-items:center; flex-wrap:wrap; justify-content:flex-end;">
+                    ${Auth.isOwner() && activeShift ? `<button class="btn btn-warning btn-sm" onclick="ShiftsModule.openAdminCloseShiftModal('${activeShift.id}')" title="Cerrar turno activo" style="padding:4px 8px; font-size:11px; font-weight:700;">🔒 Cerrar Turno</button>` : ''}
                     <button class="btn btn-ghost btn-sm" onclick="DashboardModule.editUser('${u.id}')">✏️</button>
                     ${deleteAction}
                 </div>
@@ -1299,7 +1312,7 @@ window.DashboardModule = (() => {
         }
         const enabled = !!forceEnabled;
         const minAndroid = (document.getElementById('vcMinAndroid')?.value || '1.2.245').replace(/^v/i, '').trim() || '1.2.245';
-        const minWeb = (document.getElementById('vcMinWeb')?.value || (window.APP_VERSION || '1.2.270')).replace(/^v/i, '').trim();
+        const minWeb = (document.getElementById('vcMinWeb')?.value || (window.APP_VERSION || '1.2.271')).replace(/^v/i, '').trim();
         try {
             if (typeof firebaseDB !== 'undefined') {
                 await firebaseDB.ref('app_config/version_control').update({

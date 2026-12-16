@@ -1,7 +1,9 @@
 /* ============================================
-   FleetAdmin Pro — WhatsApp Bot Worker (v201 - Baileys Fix)
+   FleetAdmin Pro — WhatsApp Bot Worker (Baileys >= 7.2.0)
    Escucha grupos de Rosario, detecta operativos y sincroniza con Firebase.
-   Usa Baileys (ultra-liviano, sin navegador).
+   [CRITICAL SHIELD] NO bajar Baileys a 6.x (rompe grupos @lid). NO quitar
+   escritura a global_traffic_alerts ni canal FCM fleet_traffic_alerts_high.
+   Antes de commitear ejecutar: npm run test:shield
    ============================================ */
 
 const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, Browsers, proto } = require('@whiskeysockets/baileys');
@@ -73,7 +75,6 @@ const GEMINI_MODELS = [
 ];
 let GEMINI_URL = null; // Se inicializa al primer uso exitoso
 let GEMINI_AUDIO_URL = null; // Se inicializa al primer uso de audio exitoso
-let _googleGeocodeDisabled = false; // Se activa si Google devuelve REQUEST_DENIED
 
 
 
@@ -3044,7 +3045,11 @@ const WhatsappBot = (() => {
                     // Identificación garantizada de grupo (validado @g.us)
                     const isGroupEarly = true;
                     const remitente = msg.key?.participant || jid || 'Desconocido';
-                    let nombreGrupo = groupNameCache[jid] || 'Grupo Desconocido';
+                    const confFallbackName = (groupConf && groupConf.name && groupConf.name !== jid) ? groupConf.name : null;
+                    let nombreGrupo = groupNameCache[jid] || confFallbackName || 'Grupo Desconocido';
+                    if (confFallbackName && !groupNameCache[jid]) {
+                        groupNameCache[jid] = confFallbackName;
+                    }
 
                     // Log obligatorio solicitado por el usuario:
                     console.log("[MSG-IN] Mensaje recibido de: " + remitente + " en grupo: " + nombreGrupo);
@@ -3115,7 +3120,8 @@ const WhatsappBot = (() => {
                     const isFromTrustedAdmin = isFromMe || _isTrustedAdmin(senderJid) || _isTrustedAdmin(jid);
 
                     // Extraer contexto del grupo (con fallback inteligente y cache)
-                    let groupName = isGroup ? (groupNameCache[jid] || nombreGrupo || 'Grupo Desconocido') : (isFromTrustedAdmin ? 'Admin Privado' : 'Chat Privado');
+                    const knownGroupName = groupNameCache[jid] || ((groupConf && groupConf.name && groupConf.name !== jid) ? groupConf.name : null);
+                    let groupName = isGroup ? (knownGroupName || nombreGrupo || 'Grupo Desconocido') : (isFromTrustedAdmin ? 'Admin Privado' : 'Chat Privado');
                     if (isGroup) {
                         if (groupNameCache[jid]) {
                             groupName = groupNameCache[jid];
@@ -3127,11 +3133,12 @@ const WhatsappBot = (() => {
                                     groupName = groupInfo.subject;
                                     groupNameCache[jid] = groupName;
                                     nombreGrupo = groupName;
+                                    _syncGroupToSettings(jid, groupName);
                                     console.log(`💾 [GROUP-CACHE] Nombre guardado: ${jid?.substring(0,15)}... -> "${groupName}"`);
                                 }
                             } catch(ge) {
                                 console.warn(`⚠️ [GROUP] No se pudo obtener metadatos del grupo ${jid?.substring(0,20)}: ${ge.message}`);
-                                groupName = 'Grupo Desconocido';
+                                groupName = knownGroupName || 'Grupo Desconocido';
                             }
                         }
                     }
@@ -4531,6 +4538,9 @@ Si NO es una alerta de tránsito u operativo: {"isAlert":false}`;
     };
 
     function _detectCity(text, groupName = '') {
+        if (rosarioGeoAtlas && typeof rosarioGeoAtlas.detectCityFromText === 'function') {
+            return rosarioGeoAtlas.detectCityFromText(`${text || ''} ${groupName || ''}`, 'Rosario');
+        }
         const fullContent = `${groupName} ${text}`.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
         
         if (/\barroyo(\s+seco)?\b/.test(fullContent)) return 'Arroyo Seco';
@@ -4608,6 +4618,7 @@ Si NO es una alerta de tránsito u operativo: {"isAlert":false}`;
         let approximate = true;
         
         let expandedAddress = address;
+        let geocodeProvider = 'centroid';
         let isContextFallback = false;
 
         // Si no hay dirección provista, buscar contexto reciente en el grupo
@@ -4633,123 +4644,25 @@ Si NO es una alerta de tránsito u operativo: {"isAlert":false}`;
                 // Sin dirección: usar ubicación neutra
                 console.log(`⚠️ [GEO] Sin dirección exacta. Usando centro de ${city}`);
             } else {
-                // 1. Limpieza de coletillas descriptivas ("entrada a...", "cerca de...", "frente a...")
+                // 1. Limpieza de coletillas descriptivas y normalización de alias locales
                 const rawAddress = address || expandedAddress || '';
                 const cleanAddr = (rosarioGeoAtlas && typeof rosarioGeoAtlas.cleanAddressForGeocoding === 'function')
                     ? rosarioGeoAtlas.cleanAddressForGeocoding(rawAddress, city)
                     : rawAddress;
                 expandedAddress = _expandStreetNames(cleanAddr);
-                let isResolved = false;
 
-                // --- NIVEL 0: ROSARIO GEO ATLAS ("entre A y B", Intersecciones y Anti-Centroide) ---
+                // --- MOTOR UNIFICADO DE GEOCODIFICACIÓN (Normalizador + "entre B y C" + Google Bounds + Overpass OSM) ---
                 if (rosarioGeoAtlas && typeof rosarioGeoAtlas.geocodeRosarioLocation === 'function') {
-                    try {
-                        const atlasRes = await rosarioGeoAtlas.geocodeRosarioLocation(expandedAddress, city);
-                        if (atlasRes && typeof atlasRes.lat === 'number' && !isNaN(atlasRes.lat) && typeof atlasRes.lng === 'number' && !isNaN(atlasRes.lng) && !atlasRes.isFallbackCentroid) {
-                            lat = atlasRes.lat;
-                            lng = atlasRes.lng;
-                            approximate = Boolean(atlasRes.approximate);
-                            isResolved = true;
-                            if (atlasRes.formattedAddress || atlasRes.address) expandedAddress = atlasRes.formattedAddress || atlasRes.address;
-                            console.log(`📍 [GEO-ATLAS] ✅ ${atlasRes.type || 'Resuelto'}: "${expandedAddress}" -> Lat=${lat}, Lng=${lng} (aprox=${approximate})`);
+                    const geoRes = await rosarioGeoAtlas.geocodeRosarioLocation(rawAddress, city);
+                    if (geoRes && typeof geoRes.lat === 'number' && !isNaN(geoRes.lat) && typeof geoRes.lng === 'number' && !isNaN(geoRes.lng)) {
+                        lat = geoRes.lat;
+                        lng = geoRes.lng;
+                        approximate = Boolean(geoRes.approximate);
+                        geocodeProvider = geoRes.provider || (geoRes.isFallbackCentroid ? 'centroid' : 'atlas');
+                        if (geoRes.formattedAddress || geoRes.normalizedAddress || geoRes.address) {
+                            expandedAddress = geoRes.formattedAddress || geoRes.normalizedAddress || geoRes.address;
                         }
-                    } catch (atlasErr) {
-                        console.warn('⚠️ [GEO-ATLAS] Error en atlas:', atlasErr.message);
                     }
-                }
-                
-                // --- NIVEL 1: GOOGLE MAPS GEOCODING API (Gold Standard) ---
-                // Dado que el usuario ya cuenta con facturación vinculada y clave oficial, habilitamos este canal ultrapreciso.
-                const googleApiKey = process.env.GOOGLE_MAPS_API_KEY || 'AIzaSyCYbKjTGjzumG0hLc8jy0NNapVlBl8wd7g';
-                if (!isResolved && googleApiKey && !_googleGeocodeDisabled) {
-                    try {
-                        console.log(`🔍 [GEO-GOOGLE] Intentando geocodificación prémium para: "${expandedAddress}" en ciudad: "${city}"`);
-                        // Buscamos forzando la región y el idioma en Argentina
-                        const queryAddress = `${expandedAddress}, ${city}, Santa Fe, Argentina`;
-                        const gUrl = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(queryAddress)}&language=es&region=AR&key=${googleApiKey}`;
-                        const gResponse = await axios.get(gUrl, { timeout: 6000 });
-                        
-                        if (gResponse.data?.status === 'OK' && gResponse.data.results?.length > 0) {
-                            const loc = gResponse.data.results[0].geometry.location;
-                            const tempLat = parseFloat(loc.lat);
-                            const tempLng = parseFloat(loc.lng);
-                            
-                            // Validar que el resultado esté dentro de 60km del centro de la ciudad esperada
-                            const distKm = Math.sqrt(
-                                Math.pow((tempLat - cityCoords.lat) * 111, 2) +
-                                Math.pow((tempLng - cityCoords.lng) * 111 * Math.cos(cityCoords.lat * Math.PI / 180), 2)
-                            );
-                            
-                            if (distKm <= 60) {
-                                lat = tempLat;
-                                lng = tempLng;
-                                approximate = false;
-                                isResolved = true;
-                                console.log(`📍 [GEO-GOOGLE] ✅ ¡Ubicación válida a ${distKm.toFixed(1)}km del centro! Lat=${lat}, Lng=${lng}`);
-                            } else {
-                                console.warn(`⚠️ [GEO-GOOGLE] Resultado a ${distKm.toFixed(1)}km del centro de ${city} — posible dirección inventada. Descartando, se usará ubicación aproximada.`);
-                            }
-                        } else {
-                            if (gResponse.data?.status === 'REQUEST_DENIED') {
-                                _googleGeocodeDisabled = true;
-                                console.warn(`⚠️ [GEO-GOOGLE] Google Geocode API sin facturación activa (REQUEST_DENIED). Conmutando a Photon para esta sesión.`);
-                            } else {
-                                console.warn(`⚠️ [GEO-GOOGLE] Fallo en respuesta (status=${gResponse.data?.status || 'UNKNOWN'}). Procediendo al fallback gratuito...`);
-                            }
-                        }
-                    } catch (errG) {
-                        console.warn(`⚠️ [GEO-GOOGLE] Error de conexión o autorización: ${errG.message}. Procediendo al fallback gratuito...`);
-                    }
-                }
-
-                // --- NIVEL 2: PHOTON FALLBACK (En caso de que la API de Google no esté activada en la consola) ---
-                if (!isResolved) {
-                    console.log(`🔍 [GEO-PHOTON] Ejecutando consulta gratuita de emergencia para: "${expandedAddress}" en ciudad: "${city}"`);
-                    
-                    // REPARACIÓN CRÍTICA: Reemplazar " y " por ", " para Photon/OpenStreetMap
-                    const cleanAddressForGeo = expandedAddress.replace(/\s+[yY]\s+/gi, ', ');
-                    const fullAddress = `${cleanAddressForGeo}, ${city}, Argentina`;
-                    
-                    const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(fullAddress)}&limit=1&lat=${cityCoords.lat}&lon=${cityCoords.lng}`;
-                    const response = await axios.get(url, { timeout: 8000 });
-                    const features = response.data?.features || [];
-
-                    if (features.length > 0 && features[0].geometry?.coordinates) {
-                        const tempLng = parseFloat(features[0].geometry.coordinates[0]);
-                        const tempLat = parseFloat(features[0].geometry.coordinates[1]);
-                        
-                        // Validación de cercanía: el resultado debe estar a ≤ 60km del centro esperado.
-                        // Esto evita que Nominatim/Photon devuelva una ciudad en otro país o provincia.
-                        const distKm = Math.sqrt(
-                            Math.pow((tempLat - cityCoords.lat) * 111, 2) +
-                            Math.pow((tempLng - cityCoords.lng) * 111 * Math.cos(cityCoords.lat * Math.PI / 180), 2)
-                        );
-                        if (distKm <= 60) {
-                            lng = tempLng;
-                            lat = tempLat;
-                            approximate = false;
-                            isResolved = true;
-                            console.log(`📍 [GEO-PHOTON] ✅ Ubicación válida a ${distKm.toFixed(1)}km del centro: ${lat}, ${lng}`);
-                        } else {
-                            console.warn(`⚠️ [GEO-PHOTON] Resultado a ${distKm.toFixed(1)}km del centro de ${city} — demasiado lejos, descartando. Usando ubicación aproximada de la ciudad.`);
-                        }
-                    } else {
-                        console.log(`⚠️ [GEO-PHOTON] Sin resultados.`);
-                    }
-                }
-
-                // --- NIVEL 3: BLINDAJE ANTI-CENTROIDE DE ROSARIO ---
-                if (!isResolved && rosarioGeoAtlas && typeof rosarioGeoAtlas.geocodeRosarioLocation === 'function') {
-                    try {
-                        const fallbackAtlas = await rosarioGeoAtlas.geocodeRosarioLocation(expandedAddress, city);
-                        if (fallbackAtlas && typeof fallbackAtlas.lat === 'number' && !isNaN(fallbackAtlas.lat) && typeof fallbackAtlas.lng === 'number' && !isNaN(fallbackAtlas.lng) && !fallbackAtlas.isFallbackCentroid) {
-                            lat = fallbackAtlas.lat;
-                            lng = fallbackAtlas.lng;
-                            approximate = true;
-                            isResolved = true;
-                            console.log(`📍 [GEO-ANTI-CENTROIDE] Ubicado en corredor de calle "${expandedAddress}" -> Lat=${lat}, Lng=${lng}`);
-                        }
-                    } catch (_) {}
                 }
             }
         } catch (err) {
@@ -4777,14 +4690,24 @@ Si NO es una alerta de tránsito u operativo: {"isAlert":false}`;
             console.log(`💾 [CONTEXT-GEO] Actualizando contexto geográfico del grupo ${jid} con: "${expandedAddress}"`);
         }
 
+        const nowAlertMs = Date.now();
+        const createdAtAR = new Date(nowAlertMs).toLocaleString('es-AR', {
+            timeZone: 'America/Argentina/Buenos_Aires',
+            year: 'numeric', month: '2-digit', day: '2-digit',
+            hour: '2-digit', minute: '2-digit', second: '2-digit',
+            hour12: false
+        });
         const alertData = {
             id: alertId,
             type: type,
             location: expandedAddress || "Ubicación identificada",
             lat: lat,
             lng: lng,
-            timestamp: Date.now(),
-            expiresAt: Date.now() + ((Number(vigenciaMinutos) || 60) * 60 * 1000),
+            timestamp: nowAlertMs,
+            createdAt: new Date(nowAlertMs).toISOString(),
+            createdAtAR,
+            timeZone: 'America/Argentina/Buenos_Aires',
+            expiresAt: nowAlertMs + ((Number(vigenciaMinutos) || 60) * 60 * 1000),
             authorName: sourceGroup,
             originalText: originalText || '',
             description: description || (originalText ? originalText.substring(0, 60) : ''),
@@ -4792,6 +4715,7 @@ Si NO es una alerta de tránsito u operativo: {"isAlert":false}`;
             status: 'active',
             source: 'whatsapp_bot',
             approximate: approximate,
+            geocodeProvider: geocodeProvider,
             vigenciaMinutos: Number(vigenciaMinutos) || 60
         };
         if (audioUrl) {
@@ -4927,7 +4851,7 @@ Si NO es una alerta de tránsito u operativo: {"isAlert":false}`;
                     priority: 'high',
                     notification: {
                         sound: 'default',
-                        channelId: 'traffic_alerts'
+                        channelId: 'fleet_traffic_alerts_high'
                     }
                 }
             };

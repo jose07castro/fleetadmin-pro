@@ -93,8 +93,9 @@ public class MainActivity extends BridgeActivity {
             Log.e(TAG, "⚠️ Error pre-inicializando fallback TTS: " + e.getMessage());
         }
 
-        // Bloqueo local del botón Atrás y gestos de retroceso ÚNICAMENTE mientras FleetAdmin esté en primer plano
-        // y exista un turno activo ('IN_PROGRESS') para el rol de Chofer. No afecta Home, Recientes ni Uber/DiDi.
+        // Botón Atrás / Gesto de retroceso unificado:
+        // 1) Bloqueo por Force Update
+        // 2) Delegar a JS para cerrar modales/menús, volver al Panel Principal o doble toque para salir (respetando turno activo)
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -102,25 +103,47 @@ public class MainActivity extends BridgeActivity {
                     Log.i(TAG, "🔒 [FORCE-UPDATE] Botón físico Atrás bloqueado por Actualización Obligatoria.");
                     return;
                 }
-                if (LocationTrackingService.isAppInForeground && isDriverShiftExitLocked()) {
-                    Log.i(TAG, "🔒 [BACK-LOCK] Retroceso interceptado en FleetAdmin: Turno activo en curso.");
+                final boolean shiftLocked = LocationTrackingService.isAppInForeground && isDriverShiftExitLocked();
+                if (webView != null) {
+                    final String jsCall = "javascript:(function(){ if (typeof window.handleAndroidBackButton === 'function') { return window.handleAndroidBackButton(" + (shiftLocked ? "true" : "false") + "); } return 'NO_HANDLER'; })();";
+                    try {
+                        webView.evaluateJavascript(jsCall, value -> {
+                            if (value != null && value.contains("NO_HANDLER")) {
+                                if (shiftLocked) {
+                                    showActiveShiftLockModalInWebView();
+                                } else {
+                                    handleNativeDoubleBackExit();
+                                }
+                            }
+                        });
+                        return;
+                    } catch (Exception e) {
+                        Log.w(TAG, "⚠️ Error delegando botón Atrás al WebView:", e);
+                    }
+                }
+                if (shiftLocked) {
                     showActiveShiftLockModalInWebView();
                     return;
                 }
-                if (webView != null && webView.canGoBack()) {
-                    webView.goBack();
-                    return;
-                }
-                setEnabled(false);
-                getOnBackPressedDispatcher().onBackPressed();
-                if (!isFinishing()) {
-                    setEnabled(true);
-                }
+                handleNativeDoubleBackExit();
             }
         });
 
         // Verificar actualizaciones al iniciar
         checkPlayStoreUpdate();
+    }
+
+    private long lastNativeBackTapMs = 0L;
+
+    private void handleNativeDoubleBackExit() {
+        long now = System.currentTimeMillis();
+        if (now - lastNativeBackTapMs <= 2000L) {
+            lastNativeBackTapMs = 0L;
+            finish();
+        } else {
+            lastNativeBackTapMs = now;
+            android.widget.Toast.makeText(this, "Presioná atrás nuevamente para salir", android.widget.Toast.LENGTH_SHORT).show();
+        }
     }
 
     private boolean isDriverShiftExitLocked() {
@@ -1118,6 +1141,12 @@ public class MainActivity extends BridgeActivity {
         public void syncActiveAlertsNow() {
             Log.i(TAG, "📡 [ALERTS-BRIDGE] syncActiveAlertsNow() solicitado desde WebView");
             LocationTrackingService.syncActiveAlertsFromJs();
+        }
+
+        @JavascriptInterface
+        public void exitApp() {
+            Log.i(TAG, "🚪 [BACK-NAV] exitApp() confirmado por doble toque en Panel Principal");
+            runOnUiThread(() -> finish());
         }
 
     }

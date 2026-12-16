@@ -17,6 +17,17 @@ const ShiftsModule = (() => {
     const MAX_SHIFT_KM = 400;
     const MIN_SHIFT_EARNINGS = 1000;
 
+    function _isAdminOrOwnerAccount() {
+        if (typeof Auth === 'undefined') return false;
+        if (typeof Auth.isOwner === 'function' && Auth.isOwner()) return true;
+        if (typeof Auth.hasAdminCapability === 'function' && Auth.hasAdminCapability()) return true;
+        try {
+            const u = typeof Auth.getUser === 'function' ? Auth.getUser() : null;
+            if (u && typeof Auth.isUserAdminEligible === 'function' && Auth.isUserAdminEligible(u)) return true;
+        } catch (_) {}
+        return false;
+    }
+
     function _formatKmAR(n) {
         const num = Number(n);
         if (isNaN(num)) return '0';
@@ -230,7 +241,8 @@ const ShiftsModule = (() => {
         onStartShiftInputChange();
     }
 
-    function _validateStartShiftData({ odometerKm, lastOdometer }) {
+    function _validateStartShiftData({ odometerKm, lastOdometer, isAdmin }) {
+        const skipLimit = typeof isAdmin === 'boolean' ? isAdmin : _isAdminOrOwnerAccount();
         if (isNaN(odometerKm) || odometerKm <= 0) {
             return {
                 ok: false,
@@ -238,7 +250,7 @@ const ShiftsModule = (() => {
             };
         }
         const last = Number(lastOdometer) || 0;
-        if (last > 0 && (odometerKm < last || (odometerKm - last) > MAX_SHIFT_KM)) {
+        if (!skipLimit && last > 0 && (odometerKm < last || (odometerKm - last) > MAX_SHIFT_KM)) {
             return {
                 ok: false,
                 error: `Revisar datos de kilometraje: el valor ingresado no coincide con el último registro de este vehículo (Último: ${_formatKmAR(last)} km). Verificá que hayas seleccionado el auto correcto y revisá el tablero.`
@@ -247,7 +259,8 @@ const ShiftsModule = (() => {
         return { ok: true };
     }
 
-    function _validateEndShiftData({ startOdometer, endOdometer, earningsRaw }) {
+    function _validateEndShiftData({ startOdometer, endOdometer, earningsRaw, isAdmin }) {
+        const skipLimit = typeof isAdmin === 'boolean' ? isAdmin : _isAdminOrOwnerAccount();
         const startKm = Number(startOdometer) || 0;
         const endKm = typeof endOdometer === 'number' ? endOdometer : _parseOdometerValue(endOdometer);
         const parsedEarn = typeof earningsRaw === 'number'
@@ -258,11 +271,13 @@ const ShiftsModule = (() => {
             return {
                 ok: false,
                 field: 'endOdometer',
-                error: `Revisar datos de kilometraje: el odómetro final debe ser mayor al odómetro inicial (${_formatKmAR(startKm)} km) y no superar el límite permitido de ${MAX_SHIFT_KM} km por turno.`
+                error: skipLimit
+                    ? `Revisar datos de kilometraje: el odómetro final debe ser mayor al odómetro inicial (${_formatKmAR(startKm)} km).`
+                    : `Revisar datos de kilometraje: el odómetro final debe ser mayor al odómetro inicial (${_formatKmAR(startKm)} km) y no superar el límite permitido de ${MAX_SHIFT_KM} km por turno.`
             };
         }
         const kmRecorridos = endKm - startKm;
-        if (kmRecorridos > MAX_SHIFT_KM) {
+        if (!skipLimit && kmRecorridos > MAX_SHIFT_KM) {
             return {
                 ok: false,
                 field: 'endOdometer',
@@ -329,11 +344,14 @@ const ShiftsModule = (() => {
         const opt = sel && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
         const vid = sel ? sel.value : '';
         const lastOdo = Number(opt?.getAttribute('data-last-odo') ?? _vehicleLastOdoMap[vid] ?? 0);
+        const isAdminActor = _isAdminOrOwnerAccount();
 
         const hintEl = document.getElementById('shiftVehicleLastOdoHint');
         if (hintEl) {
             if (lastOdo > 0) {
-                hintEl.innerHTML = `🧭 Último odómetro registrado: <strong>${_formatKmAR(lastOdo)} km</strong> (Rango válido al iniciar: <strong>${_formatKmAR(lastOdo)}</strong> a <strong>${_formatKmAR(lastOdo + MAX_SHIFT_KM)} km</strong>)`;
+                hintEl.innerHTML = isAdminActor
+                    ? `🧭 Último odómetro registrado: <strong>${_formatKmAR(lastOdo)} km</strong> <span style="color:#34d399;">(Cuenta Administrador: sin tope de 400 km)</span>`
+                    : `🧭 Último odómetro registrado: <strong>${_formatKmAR(lastOdo)} km</strong> (Rango válido al iniciar: <strong>${_formatKmAR(lastOdo)}</strong> a <strong>${_formatKmAR(lastOdo + MAX_SHIFT_KM)} km</strong>)`;
             } else {
                 hintEl.innerHTML = `🧭 Vehículo sin odómetro previo registrado.`;
             }
@@ -349,7 +367,7 @@ const ShiftsModule = (() => {
             return;
         }
         const odoKm = Units.toKm(_parseOdometerValue(rawStart));
-        const check = _validateStartShiftData({ odometerKm: odoKm, lastOdometer: lastOdo });
+        const check = _validateStartShiftData({ odometerKm: odoKm, lastOdometer: lastOdo, isAdmin: isAdminActor });
         if (!check.ok) {
             errBox.style.display = 'block';
             errBox.textContent = '🚨 ' + check.error;
@@ -361,6 +379,7 @@ const ShiftsModule = (() => {
 
     function onEndShiftInputChange(startOdoKm) {
         const startKm = Number(startOdoKm) || 0;
+        const isAdminActor = _isAdminOrOwnerAccount();
         const rawEnd = document.getElementById('shiftOdometerEnd')?.value;
         const rawEarn = document.getElementById('shiftEarnings')?.value;
 
@@ -372,11 +391,13 @@ const ShiftsModule = (() => {
                 if (kmPrevEl) kmPrevEl.style.display = 'none';
                 if (odoErrEl) {
                     odoErrEl.style.display = 'block';
-                    odoErrEl.textContent = `🚨 Revisar datos de kilometraje: el odómetro final debe ser mayor al odómetro inicial (${_formatKmAR(startKm)} km) y no superar el límite permitido de ${MAX_SHIFT_KM} km por turno.`;
+                    odoErrEl.textContent = isAdminActor
+                        ? `🚨 Revisar datos de kilometraje: el odómetro final debe ser mayor al odómetro inicial (${_formatKmAR(startKm)} km).`
+                        : `🚨 Revisar datos de kilometraje: el odómetro final debe ser mayor al odómetro inicial (${_formatKmAR(startKm)} km) y no superar el límite permitido de ${MAX_SHIFT_KM} km por turno.`;
                 }
             } else {
                 const diff = endKm - startKm;
-                if (diff > MAX_SHIFT_KM) {
+                if (!isAdminActor && diff > MAX_SHIFT_KM) {
                     if (kmPrevEl) kmPrevEl.style.display = 'none';
                     if (odoErrEl) {
                         odoErrEl.style.display = 'block';
@@ -386,7 +407,9 @@ const ShiftsModule = (() => {
                     if (odoErrEl) odoErrEl.style.display = 'none';
                     if (kmPrevEl) {
                         kmPrevEl.style.display = 'block';
-                        kmPrevEl.textContent = `📏 Recorrido calculado: ${_formatKmAR(diff)} km (máximo permitido: ${MAX_SHIFT_KM} km)`;
+                        kmPrevEl.textContent = isAdminActor
+                            ? `📏 Recorrido calculado: ${_formatKmAR(diff)} km (Cuenta Administrador: sin tope de 400 km)`
+                            : `📏 Recorrido calculado: ${_formatKmAR(diff)} km (máximo permitido: ${MAX_SHIFT_KM} km)`;
                     }
                 }
             }
@@ -1062,13 +1085,14 @@ const ShiftsModule = (() => {
                             ${s.shiftType === 'night' ? '🌙 18-06' : '🌅 06-18'}
                         </span>
                     </div>
-                    <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
                         <div style="font-size:var(--font-size-xs); color:var(--text-secondary);">
                             ${I18n.t('shift_odometer_start')}: ${Units.formatDistance(s.startOdometer)} |
                             ${new Date(s.startTime).toLocaleString([], { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}
                         </div>
                         ${Auth.isOwner() ? `
-                        <div style="display:flex; gap:var(--space-2);">
+                        <div style="display:flex; gap:var(--space-2); align-items:center; flex-wrap:wrap;">
+                            <button class="btn btn-sm btn-warning" onclick="ShiftsModule.openAdminCloseShiftModal('${s.id}')" title="Cerrar turno manualmente" style="padding:5px 10px; font-size:12px; font-weight:700; min-height:unset; height:auto;">🔒 Cerrar Turno</button>
                             <button class="btn btn-icon btn-primary" onclick="ShiftsModule.editShift('${s.id}')" title="Editar" style="padding:4px; font-size:12px;">✏️</button>
                             <button class="btn btn-icon btn-danger" onclick="ShiftsModule.deleteShift('${s.id}')" title="Eliminar" style="padding:4px; font-size:12px;">🗑️</button>
                         </div>
@@ -1289,7 +1313,7 @@ const ShiftsModule = (() => {
             lastVehicleOdometer,
             language: (typeof I18n !== 'undefined' && typeof I18n.getLanguage === 'function') ? I18n.getLanguage() : 'es',
             distanceUnit: (typeof Units !== 'undefined' && typeof Units.getDistanceUnit === 'function') ? Units.getDistanceUnit() : 'km',
-            isAdmin: (typeof Auth !== 'undefined' && Auth.isOwner()) ? true : false
+            isAdmin: _isAdminOrOwnerAccount()
         });
         if (serverCheck && serverCheck.data && serverCheck.data.ok === false) {
             const errMsg = serverCheck.data.error || startCheck.error || 'Revisar datos de kilometraje.';
@@ -1544,7 +1568,7 @@ const ShiftsModule = (() => {
             return;
         }
 
-        if (vehicle && vehicle.currentOdometer && odometerKm < vehicle.currentOdometer) {
+        if (!_isAdminOrOwnerAccount() && vehicle && vehicle.currentOdometer && odometerKm < vehicle.currentOdometer) {
             const msg = `Revisar datos de kilometraje: el odómetro final no puede ser menor al último registro del vehículo (${_formatKmAR(vehicle.currentOdometer)} km).`;
             const odoErrEl = document.getElementById('shiftEndOdoErrorBox');
             if (odoErrEl) {
@@ -1569,7 +1593,7 @@ const ShiftsModule = (() => {
             earningsNote: endCheck.earningsNote || '',
             language: (typeof I18n !== 'undefined' && typeof I18n.getLanguage === 'function') ? I18n.getLanguage() : 'es',
             distanceUnit: (typeof Units !== 'undefined' && typeof Units.getDistanceUnit === 'function') ? Units.getDistanceUnit() : 'km',
-            isAdmin: (typeof Auth !== 'undefined' && Auth.isOwner()) ? true : false
+            isAdmin: _isAdminOrOwnerAccount()
         });
         if (serverEndCheck && serverEndCheck.data && serverEndCheck.data.ok === false) {
             const errMsg = serverEndCheck.data.error || 'Revisar los datos ingresados para cerrar el turno.';
@@ -1983,7 +2007,7 @@ const ShiftsModule = (() => {
 
         if (warnEl) {
             const warnings = [];
-            if (!isNaN(odoStart) && !isNaN(odoEnd) && odoEnd >= odoStart && (odoEnd - odoStart) > MAX_SHIFT_KM) {
+            if (!_isAdminOrOwnerAccount() && !isNaN(odoStart) && !isNaN(odoEnd) && odoEnd >= odoStart && (odoEnd - odoStart) > MAX_SHIFT_KM) {
                 warnings.push(`⚠️ Advertencia: el kilometraje recorrido (${_formatKmAR(odoEnd - odoStart)} km) supera el límite habitual de ${MAX_SHIFT_KM} km por turno.`);
             }
             if (!parsedEarn.hasLetters && parsedEarn.rawText !== '' && !isNaN(parsedEarnings) && parsedEarnings < MIN_SHIFT_EARNINGS) {
@@ -2152,6 +2176,372 @@ const ShiftsModule = (() => {
         return false;
     }
 
+    // --- Cierre Manual de Turno por Administrador ---
+    async function openAdminCloseShiftModal(shiftId) {
+        if (!_isAdminOrOwnerAccount()) return;
+
+        const shift = await DB.get('shifts', shiftId);
+        if (!shift) {
+            Components.showToast('No se encontró el turno seleccionado.', 'danger');
+            return;
+        }
+
+        const vehicle = shift.vehicleId ? await DB.get('vehicles', shift.vehicleId) : null;
+        const driver = shift.driverId ? await DB.get('users', shift.driverId) : null;
+        const driverName = driver?.name || shift.driverName || 'Conductor';
+        const vehicleLabel = shift.vehicleName || (vehicle ? `${vehicle.name} — ${vehicle.plate}` : 'Vehículo sin especificar');
+        const startOdo = Number(shift.startOdometer) || 0;
+        const suggestedEndOdo = Math.max(startOdo, Number(vehicle?.currentOdometer) || 0);
+        const nowLocalStr = toLocalDatetime(new Date().toISOString());
+
+        const bodyHTML = `
+            <input type="hidden" id="adminCloseShiftId" value="${shift.id}">
+            <input type="hidden" id="adminCloseStartOdo" value="${startOdo}">
+
+            <div style="margin-bottom:14px; padding:12px; background:rgba(59,130,246,0.12); border:1px solid rgba(59,130,246,0.35); border-radius:10px; line-height:1.5;">
+                <div style="font-weight:800; color:#93c5fd; font-size:15px;">👤 ${Components.escapeHTML(driverName)}</div>
+                <div style="font-size:13px; color:var(--text-secondary);">🚗 ${Components.escapeHTML(vehicleLabel)}</div>
+                <div style="font-size:12px; color:var(--text-tertiary); margin-top:4px;">
+                    ⏱️ Inicio: ${new Date(shift.startTime).toLocaleString([], { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}
+                    &nbsp;•&nbsp; Odómetro Inicial: <strong>${_formatKmAR(startOdo)} km</strong>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label class="form-label">${I18n.t('shift_odometer_end')} (KM) — Inicial: ${_formatKmAR(startOdo)} km</label>
+                <input type="text" inputmode="numeric" id="adminCloseEndOdo" class="form-input"
+                    value="${suggestedEndOdo > startOdo ? suggestedEndOdo : ''}"
+                    placeholder="Ej: ${startOdo + 150}"
+                    oninput="ShiftsModule.onAdminCloseShiftInputChange()">
+                <div id="adminCloseKmPreview" style="margin-top:6px; font-size:0.84rem; font-weight:700; color:#38bdf8;"></div>
+                <div id="adminCloseOdoError" style="display:none; margin-top:6px; padding:8px 10px; border-radius:8px; background:rgba(239,68,68,0.14); border:1px solid #ef4444; color:#fecaca; font-size:0.82rem; font-weight:700;"></div>
+            </div>
+
+            <div class="form-group">
+                <label class="form-label">Hora de Cierre</label>
+                <input type="datetime-local" id="adminCloseEndTime" class="form-input" value="${nowLocalStr}">
+            </div>
+
+            <div class="form-group">
+                <label class="form-label">${I18n.t('shift_earnings')} (${I18n.t('unit_currency')} — Podés escribir monto, 0 o texto)</label>
+                <input type="text" inputmode="text" id="adminCloseEarnings" class="form-input"
+                    placeholder="Ej: 60000 o franco" autocomplete="off"
+                    oninput="ShiftsModule.onAdminCloseShiftInputChange()">
+                <div id="adminCloseEarningsPreview" style="margin-top:6px; font-size:0.84rem; font-weight:700; color:#34d399;"></div>
+            </div>
+
+            <div class="form-group">
+                <label class="form-label">📝 Observaciones (Opcional)</label>
+                <textarea id="adminCloseObservations" class="form-input" rows="2" placeholder="Motivo del cierre manual o novedades del vehículo..."></textarea>
+            </div>
+
+            <div class="form-group" style="padding:10px 12px; border-radius:10px; background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.28);">
+                <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:700; color:#fbbf24; margin:0;">
+                    <input type="checkbox" id="adminCloseOilAdded" onchange="ShiftsModule.toggleAdminCloseOilFields()" style="width:18px; height:18px;">
+                    🛢️ ¿Se agregó o cambió aceite durante este turno?
+                </label>
+                <div id="adminCloseOilFieldsWrap" style="display:none; margin-top:10px; padding-top:10px; border-top:1px dashed rgba(245,158,11,0.3);">
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                        <div class="form-group" style="margin-bottom:8px;">
+                            <label class="form-label" style="font-size:12px;">Litros agregados</label>
+                            <input type="number" step="0.1" min="0" id="adminCloseOilLiters" class="form-input" placeholder="Ej: 1.0">
+                        </div>
+                        <div class="form-group" style="margin-bottom:8px;">
+                            <label class="form-label" style="font-size:12px;">Tipo de aceite</label>
+                            <input type="text" id="adminCloseOilType" class="form-input" placeholder="Ej: 10W40">
+                        </div>
+                    </div>
+                    <label style="display:flex; align-items:center; gap:6px; font-size:12px; font-weight:600; color:var(--text-secondary); cursor:pointer; margin-bottom:6px;">
+                        <input type="checkbox" id="adminCloseOilFullChange" onchange="ShiftsModule.onAdminCloseShiftInputChange()">
+                        Es cambio completo (actualizar próximo service de aceite)
+                    </label>
+                    <div id="adminCloseNextOilWrap" style="display:none;">
+                        <label class="form-label" style="font-size:12px;">Próximo cambio de aceite (KM)</label>
+                        <input type="number" id="adminCloseNextOilKm" class="form-input" placeholder="Ej: ${(suggestedEndOdo || startOdo) + 10000}">
+                    </div>
+                </div>
+            </div>
+
+            <div style="font-size:12px; color:var(--text-tertiary); margin-bottom:6px; font-weight:600;">📷 Fotos de cierre (Opcionales para Administrador)</div>
+            ${Components.renderPhotoCapture('adminCloseOdoPhoto', 'Foto Odómetro Final (Opcional)')}
+            ${Components.renderPhotoCapture('adminCloseEarningsPhoto', 'Foto Ganancias / Planilla (Opcional)')}
+        `;
+
+        const footerHTML = `
+            <button class="btn btn-secondary" onclick="Components.closeModal()">${I18n.t('cancel')}</button>
+            <button class="btn btn-warning" id="adminCloseConfirmBtn" onclick="ShiftsModule.submitAdminCloseShift('${shift.id}')" style="font-weight:800;">🔒 Confirmar y Cerrar Turno</button>
+        `;
+
+        Components.showModal('🔒 Cerrar Turno Manualmente (Admin)', bodyHTML, footerHTML, { staticBackdrop: true });
+        setTimeout(() => ShiftsModule.onAdminCloseShiftInputChange(), 60);
+    }
+
+    function toggleAdminCloseOilFields() {
+        const checked = Boolean(document.getElementById('adminCloseOilAdded')?.checked);
+        const wrap = document.getElementById('adminCloseOilFieldsWrap');
+        if (wrap) wrap.style.display = checked ? 'block' : 'none';
+        onAdminCloseShiftInputChange();
+    }
+
+    function onAdminCloseShiftInputChange() {
+        const startKm = Number(document.getElementById('adminCloseStartOdo')?.value) || 0;
+        const rawEnd = document.getElementById('adminCloseEndOdo')?.value;
+        const rawEarn = document.getElementById('adminCloseEarnings')?.value;
+        const endKm = Units.toKm(_parseOdometerValue(rawEnd));
+
+        const kmPrevEl = document.getElementById('adminCloseKmPreview');
+        const odoErrEl = document.getElementById('adminCloseOdoError');
+        if (rawEnd && String(rawEnd).trim()) {
+            if (isNaN(endKm) || endKm < startKm) {
+                if (kmPrevEl) kmPrevEl.textContent = '';
+                if (odoErrEl) {
+                    odoErrEl.style.display = 'block';
+                    odoErrEl.textContent = `❌ El odómetro final debe ser mayor o igual al inicial (${_formatKmAR(startKm)} km).`;
+                }
+            } else {
+                if (odoErrEl) odoErrEl.style.display = 'none';
+                if (kmPrevEl) kmPrevEl.textContent = `📏 Recorrido: ${_formatKmAR(endKm - startKm)} km (Admin sin límite de 400 km)`;
+            }
+        } else {
+            if (kmPrevEl) kmPrevEl.textContent = '';
+            if (odoErrEl) odoErrEl.style.display = 'none';
+        }
+
+        const earnPrevEl = document.getElementById('adminCloseEarningsPreview');
+        if (earnPrevEl) {
+            const parsedEarn = _parseEarningsInput(rawEarn);
+            if (!parsedEarn.rawText) {
+                earnPrevEl.textContent = 'Sin monto especificado (se guardará $0)';
+            } else if (parsedEarn.hasLetters) {
+                earnPrevEl.textContent = (!isNaN(parsedEarn.amount) && parsedEarn.amount > 0)
+                    ? `💵 ${_formatMoneyAR(parsedEarn.amount)} — 📝 "${parsedEarn.rawText}"`
+                    : `📝 "${parsedEarn.rawText}" ($0)`;
+            } else if (!isNaN(parsedEarn.amount) && parsedEarn.amount >= 0) {
+                earnPrevEl.textContent = `💵 Monto a registrar: ${_formatMoneyAR(parsedEarn.amount)}`;
+            } else {
+                earnPrevEl.textContent = '';
+            }
+        }
+
+        const fullChange = Boolean(document.getElementById('adminCloseOilFullChange')?.checked);
+        const nextWrap = document.getElementById('adminCloseNextOilWrap');
+        const nextInp = document.getElementById('adminCloseNextOilKm');
+        if (nextWrap) nextWrap.style.display = fullChange ? 'block' : 'none';
+        if (fullChange && nextInp && !nextInp.value && !isNaN(endKm) && endKm > 0) {
+            nextInp.placeholder = String(Math.round(endKm) + 10000);
+        }
+    }
+
+    async function submitAdminCloseShift(shiftId) {
+        if (!_isAdminOrOwnerAccount()) return;
+
+        const btn = document.getElementById('adminCloseConfirmBtn');
+        const restoreBtn = () => {
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = '🔒 Confirmar y Cerrar Turno';
+            }
+        };
+        if (btn) {
+            if (btn.disabled) return;
+            btn.disabled = true;
+            btn.textContent = '⏳ Cerrando turno...';
+        }
+
+        try {
+            const shift = await DB.get('shifts', shiftId);
+            if (!shift) {
+                Components.showToast('El turno ya no existe.', 'danger');
+                Components.closeModal();
+                return;
+            }
+
+            const startKm = Number(shift.startOdometer) || 0;
+            const rawEndVal = document.getElementById('adminCloseEndOdo')?.value;
+            const parsedEnd = _parseOdometerValue(rawEndVal);
+            if (isNaN(parsedEnd) || parsedEnd < startKm) {
+                const odoErrEl = document.getElementById('adminCloseOdoError');
+                if (odoErrEl) {
+                    odoErrEl.style.display = 'block';
+                    odoErrEl.textContent = `❌ Ingresá un odómetro final válido (mayor o igual a ${_formatKmAR(startKm)} km).`;
+                }
+                Components.showToast('Revisá el odómetro final antes de cerrar el turno.', 'danger');
+                restoreBtn();
+                return;
+            }
+
+            const rawEndKm = Units.toKm(parsedEnd);
+            const endOdoKm = (typeof Units !== 'undefined' && typeof Units.getDistanceUnit === 'function' && Units.getDistanceUnit() === 'km')
+                ? Math.round(rawEndKm)
+                : rawEndKm;
+
+            const endTimeVal = document.getElementById('adminCloseEndTime')?.value;
+            const endTimeIso = endTimeVal ? new Date(endTimeVal).toISOString() : new Date().toISOString();
+
+            const rawEarningsVal = document.getElementById('adminCloseEarnings')?.value;
+            const parsedEarn = _parseEarningsInput(rawEarningsVal);
+            const finalEarnings = (!isNaN(parsedEarn.amount) && parsedEarn.amount >= 0) ? parsedEarn.amount : 0;
+            const finalEarningsNote = parsedEarn.hasLetters ? parsedEarn.rawText : null;
+            const observations = (document.getElementById('adminCloseObservations')?.value || '').trim();
+
+            const odoPhotoRaw = typeof Components !== 'undefined' && typeof Components.getPhotoData === 'function' ? Components.getPhotoData('adminCloseOdoPhoto') : null;
+            const earnPhotoRaw = typeof Components !== 'undefined' && typeof Components.getPhotoData === 'function' ? Components.getPhotoData('adminCloseEarningsPhoto') : null;
+            const odoPhoto = odoPhotoRaw ? await StorageUtil.compressImage(odoPhotoRaw, 1024, 1024, 0.7) : null;
+            const earnPhoto = earnPhotoRaw ? await StorageUtil.compressImage(earnPhotoRaw, 1024, 1024, 0.7) : null;
+
+            const vehicle = shift.vehicleId ? await DB.get('vehicles', shift.vehicleId) : null;
+            const driver = shift.driverId ? await DB.get('users', shift.driverId) : null;
+            const driverName = driver?.name || shift.driverName || 'Conductor';
+            const cleanFleet = String((typeof Auth !== 'undefined' && Auth.getFleetId && Auth.getFleetId()) || DB.getFleet() || '').replace(/^fleets\//, '');
+
+            if (!shift.vehicleName && vehicle) {
+                shift.vehicleName = `${vehicle.name} — ${vehicle.plate}`;
+            }
+            if (!shift.driverName && driver?.name) {
+                shift.driverName = driver.name;
+            }
+
+            shift.endTime = endTimeIso;
+            shift.endOdometer = endOdoKm;
+            shift.earnings = finalEarnings;
+            shift.earningsNote = finalEarningsNote;
+            if (observations) shift.observations = observations;
+            if (odoPhoto) shift.endOdometerPhoto = 'migrated';
+            if (earnPhoto) shift.earningsPhoto = 'migrated';
+            shift.status = 'completed';
+            shift.shiftState = 'FINALIZADO_TURNO';
+            shift.closedByAdmin = true;
+            shift.closedByAdminId = Auth.getUserId ? Auth.getUserId() : null;
+            shift.closedByAdminName = Auth.getUserName ? Auth.getUserName() : 'Administrador';
+            shift.closedAt = new Date().toISOString();
+
+            await DB.put('shifts', shift);
+
+            // Guardar fotos opcionales en RTDB si se cargaron
+            if ((odoPhoto || earnPhoto) && cleanFleet && typeof firebase !== 'undefined' && firebase.database) {
+                try {
+                    const photosNode = firebase.database().ref(`fleets/${cleanFleet}/shift_photos/${shift.id}`);
+                    if (odoPhoto) await photosNode.child('endOdometerPhoto').set(odoPhoto);
+                    if (earnPhoto) await photosNode.child('earningsPhoto').set(earnPhoto);
+                } catch (e) { console.warn('Error guardando fotos cierre admin:', e); }
+            }
+
+            // Registrar aceite opcional si el Administrador lo tildó
+            const oilAdded = Boolean(document.getElementById('adminCloseOilAdded')?.checked);
+            if (oilAdded && shift.vehicleId) {
+                const rawLiters = parseFloat(document.getElementById('adminCloseOilLiters')?.value) || 0;
+                const oilType = (document.getElementById('adminCloseOilType')?.value || '').trim() || 'No especificado';
+                const fullChange = Boolean(document.getElementById('adminCloseOilFullChange')?.checked);
+                const nextOilRaw = parseFloat(document.getElementById('adminCloseNextOilKm')?.value) || (fullChange ? endOdoKm + 10000 : 0);
+                const liters = (typeof Units !== 'undefined' && typeof Units.toLiters === 'function') ? Units.toLiters(rawLiters) : rawLiters;
+                const nextOilKm = fullChange ? Math.round((typeof Units !== 'undefined' && typeof Units.toKm === 'function') ? Units.toKm(nextOilRaw) : nextOilRaw) : 0;
+
+                const oilRecord = {
+                    vehicleId: String(shift.vehicleId),
+                    driverId: String(shift.driverId || Auth.getUserId() || 'admin'),
+                    driverName: String(shift.driverName || driver?.name || 'Administrador'),
+                    odometer: endOdoKm,
+                    nextOilChangeKm: nextOilKm,
+                    litros: liters,
+                    quantity: liters,
+                    tipo_aceite: oilType,
+                    oilType: oilType,
+                    type: fullChange ? 'change' : 'topup',
+                    date: new Date().toISOString().split('T')[0],
+                    fecha_service: new Date().toISOString().split('T')[0],
+                    notes: observations || 'Registrado al cerrar turno por Administrador',
+                    timestamp: new Date().toISOString()
+                };
+                await DB.add('oilLogs', oilRecord).catch(err => console.warn('Error guardando oilLog en cierre admin:', err));
+
+                if (vehicle) {
+                    if (nextOilKm > 0) vehicle.nextOilChangeKm = nextOilKm;
+                    if (liters > 0) vehicle.ultimoAceiteLitros = liters;
+                    if (oilType !== 'No especificado') vehicle.ultimoAceiteTipo = oilType;
+                    vehicle.currentOdometer = endOdoKm;
+                    await DB.put('vehicles', vehicle).catch(() => {});
+                }
+            }
+
+            // Recalcular odómetro del vehículo (garantizando reflejar el cierre y liberar la unidad)
+            if (shift.vehicleId) {
+                await recalculateVehicleOdometer(shift.vehicleId);
+                const refreshedVehicle = await DB.get('vehicles', shift.vehicleId).catch(() => vehicle);
+                if (refreshedVehicle && refreshedVehicle.nextOilChangeKm) {
+                    try {
+                        fetch('/api/notify/maintenance', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                fleetId: DB.getFleet(),
+                                vehicleId: refreshedVehicle.id,
+                                vehicleName: refreshedVehicle.name,
+                                vehiclePlate: refreshedVehicle.plate,
+                                driverId: shift.driverId || Auth.getUserId(),
+                                currentOdometer: refreshedVehicle.currentOdometer || endOdoKm,
+                                nextOilChangeKm: refreshedVehicle.nextOilChangeKm
+                            })
+                        }).catch(() => {});
+                    } catch (_) {}
+                }
+            }
+
+            // Liberar driver_positions en Firebase RTDB para Web + Android en tiempo real
+            if (shift.driverId && typeof firebase !== 'undefined' && firebase.database) {
+                try {
+                    const endNowMs = Date.now();
+                    const aliasIds = new Set([String(shift.driverId)]);
+                    if (driver?.id) aliasIds.add(String(driver.id));
+                    if (driver?.globalId) aliasIds.add(String(driver.globalId));
+
+                    const finalPayload = {
+                        status: 'FINALIZADO_TURNO',
+                        shift_status: 'FINALIZADO_TURNO',
+                        shiftId: null,
+                        gps_status: 'inactive',
+                        last_heartbeat: endNowMs,
+                        last_heartbeat_gap: null,
+                        updated_at: new Date(endNowMs).toISOString(),
+                        closedByAdmin: true
+                    };
+
+                    await Promise.all(Array.from(aliasIds).map(async (tid) => {
+                        const ref = firebase.database().ref(`driver_positions/${tid}`);
+                        const exSnap = await ref.once('value').catch(() => null);
+                        if ((exSnap && exSnap.exists()) || tid === String(shift.driverId)) {
+                            await ref.update(finalPayload).catch(() => {});
+                        }
+                    }));
+
+                    if (cleanFleet) {
+                        await firebase.database().ref(`fleets/${cleanFleet}/driver_status_logs`).push({
+                            event: 'FINALIZADO_TURNO',
+                            driverId: shift.driverId,
+                            driverName: shift.driverName || driver?.name || 'Chofer',
+                            shiftId: shift.id,
+                            closedByAdmin: true,
+                            closedByAdminName: shift.closedByAdminName,
+                            timestamp: endNowMs
+                        });
+                    }
+                } catch (fbErr) {
+                    console.warn('No se pudo actualizar driver_positions tras cierre admin:', fbErr);
+                }
+            }
+
+            Components.closeModal();
+            Components.showToast(`✅ Turno de ${driverName} cerrado correctamente.`, 'success');
+            const currentRoute = typeof Router !== 'undefined' ? Router.getCurrentRoute() : 'shifts';
+            if (typeof Router !== 'undefined') {
+                Router.navigate(currentRoute === 'dashboard' ? 'dashboard' : 'shifts');
+            }
+        } catch (err) {
+            console.error('❌ Error cerrando turno como Admin:', err);
+            Components.showToast(`Error al cerrar turno: ${err.message || err}`, 'danger');
+            restoreBtn();
+        }
+    }
+
     function dismissBatteryBanner() {
         const banner = document.getElementById('batteryOptimizationBanner');
         if (banner) {
@@ -2166,10 +2556,12 @@ const ShiftsModule = (() => {
 
     return {
         render, startShift, endShift, selectShiftType, deleteShift, editShift, saveEditShift, previewPhoto, validateEditKm,
+        openAdminCloseShiftModal, onAdminCloseShiftInputChange, toggleAdminCloseOilFields, submitAdminCloseShift,
         onStartShiftInputChange, onEndShiftInputChange, recalculateVehicleOdometer, syncVehicleOdometersInDom,
         getActiveShiftData: () => ({ shiftId: _activeShiftId, vehicleId: _activeVehicleId, vehicleName: _activeVehicleName }),
         checkActiveShift, hydrateActiveShift, extendActiveShift, dismissBatteryBanner,
         _debug: {
+            isAdminOrOwnerAccount: _isAdminOrOwnerAccount,
             validateStartShiftData: _validateStartShiftData,
             validateEndShiftData: _validateEndShiftData,
             parseOdometerValue: _parseOdometerValue,

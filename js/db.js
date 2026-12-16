@@ -190,8 +190,13 @@ const DB = (() => {
 
         _normalizeOdometerFieldsInPlace(newItem, storeName);
 
+        const isAdminActor = (typeof Auth !== 'undefined' && (
+            (typeof Auth.isOwner === 'function' && Auth.isOwner()) ||
+            (typeof Auth.hasAdminCapability === 'function' && Auth.hasAdminCapability())
+        ));
+
         // Validación defensiva de turnos antes de persistir
-        if (storeName === 'shifts' && !(typeof Auth !== 'undefined' && typeof Auth.isOwner === 'function' && Auth.isOwner() && Auth.getActiveView && Auth.getActiveView() === 'admin')) {
+        if (storeName === 'shifts' && !isAdminActor) {
             const startOdo = Number(newItem.startOdometer);
             if (isNaN(startOdo) || startOdo <= 0) {
                 throw new Error('Revisar datos de kilometraje: el odómetro inicial debe ser mayor a 0.');
@@ -204,7 +209,10 @@ const DB = (() => {
 
     async function put(storeName, data) {
         if (!data.id) throw new Error('put() requiere un ID');
-        const isAdminEditing = (typeof Auth !== 'undefined' && typeof Auth.isOwner === 'function' && Auth.isOwner());
+        const isAdminEditing = (typeof Auth !== 'undefined' && (
+            (typeof Auth.isOwner === 'function' && Auth.isOwner()) ||
+            (typeof Auth.hasAdminCapability === 'function' && Auth.hasAdminCapability())
+        ));
         if (storeName === 'shifts' && data.status === 'completed' && !isAdminEditing) {
             const sKm = Number(data.startOdometer);
             const eKm = Number(data.endOdometer);

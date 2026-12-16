@@ -256,7 +256,7 @@ if (window.location.hostname === 'localhost' ||
    ============================================ */
 
 const App = (() => {
-    const LOCAL_APP_VERSION = '1.2.270';
+    const LOCAL_APP_VERSION = '1.2.271';
     window.APP_VERSION = LOCAL_APP_VERSION;
 
     let _lastResumeTime = 0; // Top-level App IIFE
@@ -505,8 +505,194 @@ const App = (() => {
     }
 
     // ============================================================
-    // BLOQUEO DE SALIDA Y HEARTBEAT DE TURNO ACTIVO ('IN_PROGRESS')
+    // BLOQUEO DE SALIDA, NAVEGACIÓN ATRÁS Y HEARTBEAT DE TURNO ACTIVO
     // ============================================================
+    let _lastBackExitTapTs = 0;
+    let _lastBackEventTs = 0;
+    let _allowWebHistoryExit = false;
+    let _watchedShiftRef = null;
+    let _watchedShiftCallback = null;
+
+    function _stopRemoteShiftWatcher() {
+        if (_watchedShiftRef && _watchedShiftCallback) {
+            try { _watchedShiftRef.off('value', _watchedShiftCallback); } catch (_) {}
+        }
+        _watchedShiftRef = null;
+        _watchedShiftCallback = null;
+    }
+
+    function _startRemoteShiftWatcher(shiftId) {
+        if (!shiftId || typeof firebaseDB === 'undefined') return;
+        const cleanFleet = String(
+            (typeof Auth !== 'undefined' && typeof Auth.getFleetId === 'function' && Auth.getFleetId())
+            || (typeof DB !== 'undefined' && typeof DB.getFleet === 'function' ? DB.getFleet() : '')
+            || ''
+        ).replace(/^fleets\//, '');
+        if (!cleanFleet) return;
+
+        const targetPath = `fleets/${cleanFleet}/shifts/${shiftId}/status`;
+        if (_watchedShiftRef && _watchedShiftRef._faPath === targetPath) return;
+        _stopRemoteShiftWatcher();
+
+        try {
+            const ref = firebaseDB.ref(targetPath);
+            ref._faPath = targetPath;
+            const cb = (snap) => {
+                const st = snap && snap.val();
+                if (st && st !== 'active' && localStorage.getItem('active_shift_id') === String(shiftId)) {
+                    console.log('🔔 [SHIFT-SYNC] Turno cerrado remotamente (status=' + st + '), sincronizando cierre...');
+                    _stopRemoteShiftWatcher();
+                    syncActiveShiftGPS().catch(() => {});
+                }
+            };
+            ref.on('value', cb);
+            _watchedShiftRef = ref;
+            _watchedShiftCallback = cb;
+        } catch (e) {
+            console.warn('⚠️ Error iniciando watcher de cierre remoto de turno:', e);
+        }
+    }
+
+    function _hasOpenUiOverlay() {
+        try {
+            if (document.getElementById('forcedUpdateOverlay')) return 'forced_update';
+            const activeModal = document.getElementById('activeModal');
+            if (activeModal) return 'activeModal';
+            const genericOverlay = Array.from(document.querySelectorAll('.modal-overlay')).find(el => {
+                const st = window.getComputedStyle(el);
+                return st.display !== 'none' && st.visibility !== 'hidden';
+            });
+            if (genericOverlay) return 'genericModal';
+            if (document.getElementById('photoPreviewModal')) return 'photoPreviewModal';
+            if (document.getElementById('radarFullscreen')) return 'radarFullscreen';
+            if (document.getElementById('vehicle-detail-fullscreen-modal')) return 'vehicleFullscreen';
+            if (document.querySelector('.maplibregl-popup')) return 'mapPopup';
+            const sidebar = document.getElementById('sidebar');
+            if (sidebar && sidebar.classList.contains('open')) return 'sidebar';
+        } catch (_) {}
+        return null;
+    }
+
+    function _closeTopUiOverlay() {
+        const kind = _hasOpenUiOverlay();
+        if (!kind) return false;
+        if (kind === 'forced_update') return true;
+        if (kind === 'activeModal') {
+            if (typeof Components !== 'undefined' && typeof Components.closeModal === 'function') {
+                Components.closeModal();
+            } else {
+                document.getElementById('activeModal')?.remove();
+            }
+            return true;
+        }
+        if (kind === 'genericModal') {
+            const ov = Array.from(document.querySelectorAll('.modal-overlay')).pop();
+            if (ov) ov.remove();
+            return true;
+        }
+        if (kind === 'photoPreviewModal') {
+            document.getElementById('photoPreviewModal')?.remove();
+            return true;
+        }
+        if (kind === 'radarFullscreen') {
+            if (typeof RadarModule !== 'undefined' && typeof RadarModule.close === 'function') {
+                RadarModule.close();
+            } else {
+                document.getElementById('radarFullscreen')?.remove();
+            }
+            return true;
+        }
+        if (kind === 'vehicleFullscreen') {
+            if (typeof VehiclesModule !== 'undefined' && typeof VehiclesModule.closeDetail === 'function') {
+                VehiclesModule.closeDetail();
+            } else {
+                document.getElementById('vehicle-detail-fullscreen-modal')?.remove();
+                document.body.classList.remove('veh-fs-open');
+            }
+            return true;
+        }
+        if (kind === 'mapPopup') {
+            document.querySelectorAll('.maplibregl-popup-close-button').forEach(btn => btn.click());
+            document.querySelectorAll('.maplibregl-popup').forEach(p => p.remove());
+            return true;
+        }
+        if (kind === 'sidebar') {
+            document.getElementById('sidebar')?.classList.remove('open');
+            document.getElementById('sidebarOverlay')?.classList.remove('active');
+            return true;
+        }
+        return false;
+    }
+
+    function _getHomeRouteForCurrentUser() {
+        if (typeof Auth === 'undefined' || !Auth.isLoggedIn()) return 'login';
+        if (typeof Auth.canAccess === 'function' && Auth.canAccess('dashboard')) return 'dashboard';
+        if (typeof Router !== 'undefined' && typeof Router.getDefaultRoute === 'function') {
+            return Router.getDefaultRoute();
+        }
+        return 'shifts';
+    }
+
+    function handleAppBackNavigation(options = {}) {
+        const now = Date.now();
+        if (!options.bypassDedup && (now - _lastBackEventTs < 120)) return 'handled';
+        _lastBackEventTs = now;
+
+        const isNative = Boolean(options.isNative) || (typeof AndroidServices !== 'undefined' && typeof AndroidServices.isNativeAndroid === 'function' && AndroidServices.isNativeAndroid());
+        const shiftLocked = Boolean(options.shiftLocked) || isDriverShiftLocked();
+
+        if (document.getElementById('forcedUpdateOverlay')) {
+            return 'blocked_force_update';
+        }
+
+        // 1. Si hay un modal, popup o menú abierto: cerrarlo
+        if (_closeTopUiOverlay()) {
+            return 'closed_overlay';
+        }
+
+        // 2. Si está en cualquier subsección interna: volver al Panel Principal
+        const curRoute = (typeof Router !== 'undefined' && typeof Router.getCurrentRoute === 'function')
+            ? Router.getCurrentRoute()
+            : null;
+        const homeRoute = _getHomeRouteForCurrentUser();
+
+        if (typeof Auth !== 'undefined' && Auth.isLoggedIn() && curRoute && curRoute !== homeRoute && curRoute !== 'login' && curRoute !== 'complete-profile') {
+            if (typeof Router !== 'undefined' && typeof Router.navigate === 'function') {
+                Router.navigate(homeRoute);
+            }
+            return 'navigated_home';
+        }
+
+        // 3. Si ya está en el Panel Principal: bloquear si es chofer con turno activo o exigir doble toque
+        if (shiftLocked) {
+            showShiftExitBlockedModal();
+            return 'blocked_active_shift';
+        }
+
+        if (now - _lastBackExitTapTs <= 2000) {
+            _lastBackExitTapTs = 0;
+            if (isNative) {
+                if (typeof window !== 'undefined' && window.NativeServiceBridge && typeof window.NativeServiceBridge.exitApp === 'function') {
+                    window.NativeServiceBridge.exitApp();
+                    return 'exited_native';
+                }
+                const capApp = typeof window !== 'undefined' && window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+                if (capApp && typeof capApp.exitApp === 'function') {
+                    capApp.exitApp();
+                    return 'exited_capacitor';
+                }
+            }
+            _allowWebHistoryExit = true;
+            return 'allow_web_exit';
+        }
+
+        _lastBackExitTapTs = now;
+        if (typeof Components !== 'undefined' && typeof Components.showToast === 'function') {
+            Components.showToast('Presioná atrás nuevamente para salir', 'info');
+        }
+        return 'exit_prompt';
+    }
+
     function isDriverShiftLocked() {
         try {
             if (typeof Auth === 'undefined' || !Auth.isLoggedIn()) return false;
@@ -552,14 +738,15 @@ const App = (() => {
 
     function armShiftBackLock() {
         _registerShiftNavigationGuards();
-        if (!isDriverShiftLocked()) return;
+        if (typeof Auth === 'undefined' || !Auth.isLoggedIn()) return;
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
         try {
-            if (!window.history.state || !window.history.state.fleetShiftLock) {
-                window.history.pushState({ fleetShiftLock: true }, '', window.location.href);
+            const locked = isDriverShiftLocked();
+            if (!window.history.state || (!window.history.state.fleetNavTrap && !window.history.state.fleetShiftLock)) {
+                window.history.pushState({ fleetNavTrap: true, fleetShiftLock: locked }, '', window.location.href);
             }
         } catch (e) {
-            console.warn('⚠️ No se pudo armar history state de turno activo:', e);
+            console.warn('⚠️ No se pudo armar history state de navegación:', e);
         }
     }
 
@@ -569,16 +756,35 @@ const App = (() => {
 
         window.showActiveShiftExitLockModal = showShiftExitBlockedModal;
         window.isDriverShiftLocked = isDriverShiftLocked;
+        window.handleAndroidBackButton = (shiftLockedFromNative) => handleAppBackNavigation({
+            isNative: true,
+            shiftLocked: Boolean(shiftLockedFromNative)
+        });
 
-        // Interceptar popstate ÚNICAMENTE mientras FleetAdmin esté en primer plano
+        try {
+            const capAppPlugin = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+            if (capAppPlugin && typeof capAppPlugin.addListener === 'function') {
+                capAppPlugin.addListener('backButton', () => {
+                    handleAppBackNavigation({ isNative: true });
+                });
+            }
+        } catch (_) {}
+
+        // Interceptar popstate para navegación interna SPA y doble toque de salida en Web/Android
         window.addEventListener('popstate', () => {
             if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-            if (!isDriverShiftLocked()) return;
+            if (_allowWebHistoryExit) {
+                _allowWebHistoryExit = false;
+                return;
+            }
+            if (typeof Auth === 'undefined' || !Auth.isLoggedIn()) return;
 
-            try {
-                window.history.pushState({ fleetShiftLock: true }, '', window.location.href);
-            } catch (_) {}
-            showShiftExitBlockedModal();
+            const result = handleAppBackNavigation({ isNative: false });
+            if (result !== 'allow_web_exit') {
+                try {
+                    window.history.pushState({ fleetNavTrap: true, fleetShiftLock: isDriverShiftLocked() }, '', window.location.href);
+                } catch (_) {}
+            }
         });
 
         // Protección adicional en navegador Web contra cierre accidental de pestaña durante turno activo
@@ -2625,6 +2831,7 @@ const App = (() => {
 
                 armShiftBackLock();
                 startShiftHeartbeat();
+                _startRemoteShiftWatcher(activeShift.id);
 
                 if (typeof AndroidServices !== 'undefined') {
                     try {
@@ -2640,6 +2847,7 @@ const App = (() => {
                 localStorage.setItem('active_shift_state', 'false');
                 localStorage.setItem('active_shift_status', 'FINALIZADO_TURNO');
                 stopShiftHeartbeat();
+                _stopRemoteShiftWatcher();
                 console.log('⏹️ [GPS] Sincronización: No hay turno activo → Heartbeat de turno detenido (background alerts continúan)');
                 
                 // MANTENEMOS EL FOREGROUND SERVICE VIVO para las alertas en segundo plano
@@ -2655,6 +2863,9 @@ const App = (() => {
 
                 // Si antes estaba bloqueado y ahora se liberó (ej. cierre remoto por admin), refrescar barra de navegación
                 if (wasLocked && typeof Router !== 'undefined') {
+                    if (typeof Components !== 'undefined' && typeof Components.showToast === 'function') {
+                        Components.showToast('El turno fue cerrado y el vehículo liberado.', 'info');
+                    }
                     const cur = Router.getCurrentRoute();
                     if (cur && cur !== 'login') {
                         Router.navigate(cur);
@@ -2753,6 +2964,7 @@ const App = (() => {
         isDriverShiftLocked,
         showShiftExitBlockedModal,
         armShiftBackLock,
+        handleAppBackNavigation,
         startShiftHeartbeat,
         stopShiftHeartbeat,
         sendShiftHeartbeat,
