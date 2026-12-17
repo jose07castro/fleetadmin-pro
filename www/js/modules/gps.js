@@ -103,12 +103,17 @@ const GPSModule = (() => {
     // =============================================
     // VISTA PARA CONDUCTORES: Mapa en Vivo y Alertas
     // =============================================
+    function _isDriverFullscreenEnabled() {
+        return localStorage.getItem('driver_map_fullscreen') !== 'off';
+    }
+
     function _renderDriverMap() {
         // Motor de mapas vectorial MapLibre + OpenFreeMap + selector de capas
         setTimeout(() => _initMap(), 200);
+        const isFs = _isDriverFullscreenEnabled();
 
         return `
-            <div class="map-container-wrapper" style="height: calc(100vh - 180px); display: flex; flex-direction: column; gap: 15px; animation: fadeIn 0.5s ease-out;">
+            <div id="driverMapWrapper" class="map-container-wrapper${isFs ? ' driver-map-fullscreen' : ''}" style="height: calc(100vh - 180px); display: flex; flex-direction: column; gap: 15px; animation: fadeIn 0.5s ease-out;">
                 <div class="map-header" style="display: flex; justify-content: space-between; align-items: center; background: var(--bg-secondary); padding: 12px 18px; border-radius: 16px; border: 1px solid var(--border-color); box-shadow: var(--shadow-md);">
                     <div>
                         <h3 style="margin:0; font-size: 1.1rem; color: var(--text-primary);">📍 Mapa de Tránsito en Vivo</h3>
@@ -127,6 +132,11 @@ const GPSModule = (() => {
                     <button id="gpsMapStyleBtn" type="button" onclick="GPSModule.toggleMapStyle()" title="Cambiar Vista del Mapa" 
                         class="fleet-map-layer-btn" style="position:absolute; top: 12px; right: 12px; z-index: 1000;">
                         🌙 Oscuro
+                    </button>
+                    <!-- Botón flotante para elegir Pantalla Completa o Vista Normal en Modo Conductor -->
+                    <button id="gpsDriverFullscreenBtn" type="button" onclick="GPSModule.toggleDriverFullscreen()" title="Alternar Pantalla Completa"
+                        class="fleet-map-layer-btn" style="position:absolute; bottom: 14px; left: 12px; z-index: 1005;">
+                        ${isFs ? '🗗 Vista Normal' : '⛶ Pantalla Completa'}
                     </button>
                 </div>
 
@@ -153,8 +163,14 @@ const GPSModule = (() => {
     let _fleetDriversRef = null;
     let _fleetUsersRef = null;
     let _fleetShiftsRef = null;
+    let _fleetVehiclesRef = null;
     let _fleetDriverMarkers = {};
     let _fleetDriverInfo = {};
+    let _fleetVehiclesById = {};
+    let _fleetVehicleByDriver = {};
+    let _activeShiftVehicleByDriver = {};
+    let _myActiveVehicleId = null;
+    let _lastOwnState = null;
     let _gpsGlobalAlertsRef = null;
     let _gpsFleetAlertsRef = null;
     let _gpsGlobalAlertsCache = {};
@@ -318,6 +334,94 @@ const GPSModule = (() => {
         });
     }
 
+    const _CAR_COLOR_THEMES = {
+        white: { body: '#ffffff', side: '#cbd5e1', stroke: 'rgba(15,23,42,0.4)' },
+        blanco: { body: '#ffffff', side: '#cbd5e1', stroke: 'rgba(15,23,42,0.4)' },
+        black: { body: '#1e293b', side: '#0f172a', stroke: 'rgba(255,255,255,0.28)' },
+        negro: { body: '#1e293b', side: '#0f172a', stroke: 'rgba(255,255,255,0.28)' },
+        taxi: { body: '#1e293b', side: '#0f172a', stroke: 'rgba(250,204,21,0.55)', isTaxi: true },
+        gray: { body: '#64748b', side: '#475569', stroke: 'rgba(255,255,255,0.24)' },
+        gris: { body: '#64748b', side: '#475569', stroke: 'rgba(255,255,255,0.24)' },
+        silver: { body: '#e2e8f0', side: '#94a3b8', stroke: 'rgba(15,23,42,0.32)' },
+        plata: { body: '#e2e8f0', side: '#94a3b8', stroke: 'rgba(15,23,42,0.32)' },
+        red: { body: '#ef4444', side: '#b91c1c', stroke: 'rgba(255,255,255,0.24)' },
+        rojo: { body: '#ef4444', side: '#b91c1c', stroke: 'rgba(255,255,255,0.24)' },
+        blue: { body: '#3b82f6', side: '#1e40af', stroke: 'rgba(255,255,255,0.24)' },
+        azul: { body: '#3b82f6', side: '#1e40af', stroke: 'rgba(255,255,255,0.24)' },
+        maroon: { body: '#991b1b', side: '#7f1d1d', stroke: 'rgba(255,255,255,0.24)' },
+        bordo: { body: '#7f1d1d', side: '#450a0a', stroke: 'rgba(255,255,255,0.24)' },
+        'bordo metalizado': { body: '#991b1b', side: '#450a0a', stroke: 'rgba(255,255,255,0.24)' }
+    };
+
+    function _resolveCarTheme(colorValue, fallbackKey = 'gray') {
+        const key = String(colorValue || fallbackKey).trim().toLowerCase();
+        return _CAR_COLOR_THEMES[key] || _CAR_COLOR_THEMES[fallbackKey] || _CAR_COLOR_THEMES.gray;
+    }
+
+    function _buildCarSvgHtml(heading, theme, isNight, gradSuffix) {
+        const gradId = `bodyGrad_${gradSuffix}`;
+        const beamId = `headlightBeam_${gradSuffix}`;
+        const isTaxi = Boolean(theme.isTaxi);
+        return `
+            <div style="transform: rotate(${heading}deg); transform-origin: center center; transition: transform 0.6s ease-out;">
+                <svg viewBox="0 0 60 110" width="22" height="40" style="display:block; filter: drop-shadow(0 4px 8px rgba(0,0,0,0.5));">
+                    <defs>
+                        <linearGradient id="${gradId}" x1="0%" y1="0%" x2="100%" y2="0%">
+                            <stop offset="0%" stop-color="${theme.side}" />
+                            <stop offset="25%" stop-color="${theme.body}" />
+                            <stop offset="75%" stop-color="${theme.body}" />
+                            <stop offset="100%" stop-color="${theme.side}" />
+                        </linearGradient>
+                        <radialGradient id="${beamId}" cx="50%" cy="50%" r="50%">
+                            <stop offset="0%" stop-color="rgba(255,255,255,0.4)" />
+                            <stop offset="100%" stop-color="rgba(255,255,255,0)" />
+                        </radialGradient>
+                    </defs>
+                    ${isNight ? `
+                        <path d="M 15 15 L -10 -40 L 30 -40 Z" fill="url(#${beamId})" filter="blur(5px)" />
+                        <path d="M 45 15 L 70 -40 L 30 -40 Z" fill="url(#${beamId})" filter="blur(5px)" />
+                    ` : ''}
+                    <path d="M 12 10 Q 30 -5 48 10 L 52 90 Q 30 115 8 90 Z" fill="rgba(0,0,0,0.3)" filter="blur(2px)" />
+                    <path d="M 14 12 Q 30 -2 46 12 L 50 92 Q 30 110 10 92 Z" fill="url(#${gradId})" stroke="${theme.stroke}" stroke-width="1.2"/>
+                    <path d="M 18 30 Q 30 20 42 30 L 44 70 Q 30 80 16 70 Z" fill="#020617" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
+                    <path d="M 15 15 L 23 11 L 21 16 Z" fill="#fff" filter="drop-shadow(0 0 ${isNight ? '8px' : '3px'} #fff)" />
+                    <path d="M 45 15 L 37 11 L 39 16 Z" fill="#fff" filter="drop-shadow(0 0 ${isNight ? '8px' : '3px'} #fff)" />
+                    <path d="M 12 91 Q 30 96 48 91 L 46 89 Q 30 93 14 89 Z" fill="#ef4444" filter="drop-shadow(0 0 ${isNight ? '10px' : '4px'} #ef4444)" />
+                    ${isTaxi ? '<g filter="drop-shadow(0 0 4px rgba(250,204,21,0.6))"><rect x="22" y="44" width="16" height="8" rx="2" fill="#facc15" stroke="#111" stroke-width="1.5"/><text x="30" y="50" font-family="sans-serif" font-size="5" fill="#111" text-anchor="middle" font-weight="bold">TAXI</text></g>' : ''}
+                </svg>
+            </div>
+        `;
+    }
+
+    function _getOwnCarColorKey() {
+        if (_myActiveVehicleId && _fleetVehiclesById[_myActiveVehicleId]?.color) {
+            return _fleetVehiclesById[_myActiveVehicleId].color;
+        }
+        const myId = typeof Auth !== 'undefined' ? String(Auth.getUserId() || '') : '';
+        const myUser = typeof Auth !== 'undefined' && typeof Auth.getUser === 'function' ? Auth.getUser() : null;
+        const candidates = [myId, myUser?.id, myUser?.globalId, _fleetCanonicalMap[myId]].filter(Boolean).map(String);
+        for (const c of candidates) {
+            const shiftVehId = _activeShiftVehicleByDriver[c];
+            if (shiftVehId && _fleetVehiclesById[shiftVehId]?.color) return _fleetVehiclesById[shiftVehId].color;
+            const infoVehId = _fleetDriverInfo[c]?.assignedVehicleId || _fleetDriverInfo[c]?.vehicleId;
+            if (infoVehId && _fleetVehiclesById[infoVehId]?.color) return _fleetVehiclesById[infoVehId].color;
+            if (_fleetVehicleByDriver[c]?.color) return _fleetVehicleByDriver[c].color;
+        }
+        return 'blue';
+    }
+
+    function _renderOwnMarkerHtml(heading, isNight) {
+        const theme = _resolveCarTheme(_getOwnCarColorKey(), 'blue');
+        return _buildCarSvgHtml(heading, theme, isNight, 'user');
+    }
+
+    function _refreshOwnMarkerColor() {
+        if (!userMarker || !_lastOwnState) return;
+        const hours = new Date().getHours();
+        const isNight = hours >= 19 || hours < 7;
+        userMarker.setHtml(_renderOwnMarkerHtml(_lastOwnState.heading || 0, isNight));
+    }
+
     function _trackUserLocation() {
         const badge = document.getElementById('gps-status-badge');
         
@@ -348,46 +452,12 @@ const GPSModule = (() => {
 
                 if (!userMarker) {
                     const MarkerClass = _getHTMLMapMarkerClass();
-                    
-                    // v126: Icono de auto premium (Paridad con Radar)
                     const heading = pos.coords.heading || 0;
                     const hours = new Date().getHours();
                     const isNight = hours >= 19 || hours < 7;
-                    const carColor = '#3b82f6'; // Azul por defecto para el "yo"
+                    _lastOwnState = { heading };
 
-                    const html = `
-                        <div style="transform: rotate(${heading}deg); transform-origin: center center; transition: transform 0.6s ease-out;">
-                            <svg viewBox="0 0 60 110" width="22" height="40" style="display:block; filter: drop-shadow(0 4px 8px rgba(0,0,0,0.5));">
-                                <defs>
-                                    <linearGradient id="bodyGrad_user" x1="0%" y1="0%" x2="100%" y2="0%">
-                                        <stop offset="0%" stop-color="#1e40af" />
-                                        <stop offset="25%" stop-color="#3b82f6" />
-                                        <stop offset="75%" stop-color="#3b82f6" />
-                                        <stop offset="100%" stop-color="#1e40af" />
-                                    </linearGradient>
-                                    <radialGradient id="headlightBeam" cx="50%" cy="50%" r="50%">
-                                        <stop offset="0%" stop-color="rgba(255,255,255,0.4)" />
-                                        <stop offset="100%" stop-color="rgba(255,255,255,0)" />
-                                    </radialGradient>
-                                </defs>
-                                
-                                ${isNight ? `
-                                    <path d="M 15 15 L -10 -40 L 30 -40 Z" fill="url(#headlightBeam)" filter="blur(5px)" />
-                                    <path d="M 45 15 L 70 -40 L 30 -40 Z" fill="url(#headlightBeam)" filter="blur(5px)" />
-                                ` : ''}
-
-                                <path d="M 12 10 Q 30 -5 48 10 L 52 90 Q 30 115 8 90 Z" fill="rgba(0,0,0,0.3)" filter="blur(2px)" />
-                                <path d="M 14 12 Q 30 -2 46 12 L 50 92 Q 30 110 10 92 Z" fill="url(#bodyGrad_user)" stroke="rgba(255,255,255,0.2)" stroke-width="1"/>
-                                <path d="M 18 30 Q 30 20 42 30 L 44 70 Q 30 80 16 70 Z" fill="#020617" stroke="rgba(255,255,255,0.1)" stroke-width="1"/>
-                                
-                                <!-- Luces -->
-                                <path d="M 15 15 L 23 11 L 21 16 Z" fill="#fff" filter="drop-shadow(0 0 ${isNight ? '8px' : '3px'} #fff)" />
-                                <path d="M 45 15 L 37 11 L 39 16 Z" fill="#fff" filter="drop-shadow(0 0 ${isNight ? '8px' : '3px'} #fff)" />
-                                <path d="M 12 91 Q 30 96 48 91 L 46 89 Q 30 93 14 89 Z" fill="#ef4444" filter="drop-shadow(0 0 ${isNight ? '10px' : '4px'} #ef4444)" />
-                            </svg>
-                        </div>
-                    `;
-
+                    const html = _renderOwnMarkerHtml(heading, isNight);
                     userMarker = new MarkerClass(latlng, html, null, 22, 40);
                     userMarker.setMap(map);
                     
@@ -396,27 +466,11 @@ const GPSModule = (() => {
                     const heading = pos.coords.heading || 0;
                     const hours = new Date().getHours();
                     const isNight = hours >= 19 || hours < 7;
+                    _lastOwnState = { heading };
                     
                     // Actualizar posición y rotación
                     userMarker.setPosition(latlng);
-                    userMarker.setHtml(`
-                        <div style="transform: rotate(${heading}deg); transform-origin: center center; transition: transform 0.6s ease-out;">
-                            <svg viewBox="0 0 60 110" width="22" height="40" style="display:block; filter: drop-shadow(0 4px 8px rgba(0,0,0,0.5));">
-                                <defs>
-                                    <linearGradient id="bodyGrad_user" x1="0%" y1="0%" x2="100%" y2="0%">
-                                        <stop offset="0%" stop-color="#1e40af" />
-                                        <stop offset="25%" stop-color="#3b82f6" />
-                                        <stop offset="75%" stop-color="#3b82f6" />
-                                        <stop offset="100%" stop-color="#1e40af" />
-                                    </linearGradient>
-                                </defs>
-                                ${isNight ? '<path d="M 15 15 L -10 -40 L 30 -40 Z" fill="rgba(255,255,255,0.2)" filter="blur(5px)" /><path d="M 45 15 L 70 -40 L 30 -40 Z" fill="rgba(255,255,255,0.2)" filter="blur(5px)" />' : ''}
-                                <path d="M 14 12 Q 30 -2 46 12 L 50 92 Q 30 110 10 92 Z" fill="url(#bodyGrad_user)" stroke="rgba(255,255,255,0.2)" stroke-width="1"/>
-                                <path d="M 18 30 Q 30 20 42 30 L 44 70 Q 30 80 16 70 Z" fill="#020617" />
-                                <path d="M 12 91 Q 30 96 48 91 L 46 89 Q 30 93 14 89 Z" fill="#ef4444" filter="drop-shadow(0 0 ${isNight ? '10px' : '4px'} #ef4444)" />
-                            </svg>
-                        </div>
-                    `);
+                    userMarker.setHtml(_renderOwnMarkerHtml(heading, isNight));
                 }
             },
             (err) => {
@@ -445,67 +499,18 @@ const GPSModule = (() => {
                 _hasReceivedFirebasePosition = true;
                 const latlng = [data.lat, data.lng];
                 const heading = data.heading || 0;
-                
                 const hours = new Date().getHours();
                 const isNight = hours >= 19 || hours < 7;
+                _lastOwnState = { heading };
 
                 if (!userMarker) {
                     const MarkerClass = _getHTMLMapMarkerClass();
-                    const html = `
-                        <div style="transform: rotate(${heading}deg); transform-origin: center center; transition: transform 0.6s ease-out;">
-                            <svg viewBox="0 0 60 110" width="22" height="40" style="display:block; filter: drop-shadow(0 4px 8px rgba(0,0,0,0.5));">
-                                <defs>
-                                    <linearGradient id="bodyGrad_user" x1="0%" y1="0%" x2="100%" y2="0%">
-                                        <stop offset="0%" stop-color="#1e40af" />
-                                        <stop offset="25%" stop-color="#3b82f6" />
-                                        <stop offset="75%" stop-color="#3b82f6" />
-                                        <stop offset="100%" stop-color="#1e40af" />
-                                    </linearGradient>
-                                    <radialGradient id="headlightBeam" cx="50%" cy="50%" r="50%">
-                                        <stop offset="0%" stop-color="rgba(255,255,255,0.4)" />
-                                        <stop offset="100%" stop-color="rgba(255,255,255,0)" />
-                                    </radialGradient>
-                                </defs>
-                                
-                                ${isNight ? `
-                                    <path d="M 15 15 L -10 -40 L 30 -40 Z" fill="url(#headlightBeam)" filter="blur(5px)" />
-                                    <path d="M 45 15 L 70 -40 L 30 -40 Z" fill="url(#headlightBeam)" filter="blur(5px)" />
-                                ` : ''}
-
-                                <path d="M 12 10 Q 30 -5 48 10 L 52 90 Q 30 115 8 90 Z" fill="rgba(0,0,0,0.3)" filter="blur(2px)" />
-                                <path d="M 14 12 Q 30 -2 46 12 L 50 92 Q 30 110 10 92 Z" fill="url(#bodyGrad_user)" stroke="rgba(255,255,255,0.2)" stroke-width="1"/>
-                                <path d="M 18 30 Q 30 20 42 30 L 44 70 Q 30 80 16 70 Z" fill="#020617" stroke="rgba(255,255,255,0.1)" stroke-width="1"/>
-                                
-                                <!-- Luces -->
-                                <path d="M 15 15 L 23 11 L 21 16 Z" fill="#fff" filter="drop-shadow(0 0 ${isNight ? '8px' : '3px'} #fff)" />
-                                <path d="M 45 15 L 37 11 L 39 16 Z" fill="#fff" filter="drop-shadow(0 0 ${isNight ? '8px' : '3px'} #fff)" />
-                                <path d="M 12 91 Q 30 96 48 91 L 46 89 Q 30 93 14 89 Z" fill="#ef4444" filter="drop-shadow(0 0 ${isNight ? '10px' : '4px'} #ef4444)" />
-                            </svg>
-                        </div>
-                    `;
-                    userMarker = new MarkerClass(latlng, html, null, 22, 40);
+                    userMarker = new MarkerClass(latlng, _renderOwnMarkerHtml(heading, isNight), null, 22, 40);
                     userMarker.setMap(map);
                     map.panTo(latlng);
                 } else {
                     userMarker.setPosition(latlng);
-                    userMarker.setHtml(`
-                        <div style="transform: rotate(${heading}deg); transform-origin: center center; transition: transform 0.6s ease-out;">
-                            <svg viewBox="0 0 60 110" width="22" height="40" style="display:block; filter: drop-shadow(0 4px 8px rgba(0,0,0,0.5));">
-                                <defs>
-                                    <linearGradient id="bodyGrad_user" x1="0%" y1="0%" x2="100%" y2="0%">
-                                        <stop offset="0%" stop-color="#1e40af" />
-                                        <stop offset="25%" stop-color="#3b82f6" />
-                                        <stop offset="75%" stop-color="#3b82f6" />
-                                        <stop offset="100%" stop-color="#1e40af" />
-                                    </linearGradient>
-                                </defs>
-                                ${isNight ? '<path d="M 15 15 L -10 -40 L 30 -40 Z" fill="rgba(255,255,255,0.2)" filter="blur(5px)" /><path d="M 45 15 L 70 -40 L 30 -40 Z" fill="rgba(255,255,255,0.2)" filter="blur(5px)" />' : ''}
-                                <path d="M 14 12 Q 30 -2 46 12 L 50 92 Q 30 110 10 92 Z" fill="url(#bodyGrad_user)" stroke="rgba(255,255,255,0.2)" stroke-width="1"/>
-                                <path d="M 18 30 Q 30 20 42 30 L 44 70 Q 30 80 16 70 Z" fill="#020617" />
-                                <path d="M 12 91 Q 30 96 48 91 L 46 89 Q 30 93 14 89 Z" fill="#ef4444" filter="drop-shadow(0 0 ${isNight ? '10px' : '4px'} #ef4444)" />
-                            </svg>
-                        </div>
-                    `);
+                    userMarker.setHtml(_renderOwnMarkerHtml(heading, isNight));
                     map.panTo(latlng);
                 }
             }
@@ -564,12 +569,41 @@ const GPSModule = (() => {
             }
         });
 
+        if (_fleetVehiclesRef) _fleetVehiclesRef.off();
+        _fleetVehiclesRef = firebase.database().ref(`fleets/${fleetId}/vehicles`);
+        _fleetVehiclesRef.on('value', (snap) => {
+            const vehicles = snap.val() || {};
+            _fleetVehiclesById = {};
+            _fleetVehicleByDriver = {};
+            for (const [vid, v] of Object.entries(vehicles)) {
+                if (!v || typeof v !== 'object') continue;
+                _fleetVehiclesById[String(vid)] = v;
+                if (v.id) _fleetVehiclesById[String(v.id)] = v;
+                const assigned = v.assignedDriverId || v.driverId;
+                if (assigned) {
+                    const aStr = String(assigned);
+                    _fleetVehicleByDriver[aStr] = v;
+                    const canon = _fleetCanonicalMap[aStr];
+                    if (canon) _fleetVehicleByDriver[canon] = v;
+                }
+            }
+            _refreshOwnMarkerColor();
+            if (_lastPositionsSnapshot) {
+                _updateFleetDriverMarkers(_lastPositionsSnapshot, fleetId);
+            }
+        });
+
         if (_fleetShiftsRef) _fleetShiftsRef.off();
         _fleetShiftsRef = firebase.database().ref(`fleets/${fleetId}/shifts`).orderByChild('status').equalTo('active');
         _fleetShiftsRef.on('value', (snap) => {
             const val = snap.val() || {};
             const nextDrivers = new Set();
             const nextIds = new Set();
+            const nextVehicleByDriver = {};
+            let nextMyVehicleId = null;
+            const myId = typeof Auth !== 'undefined' ? String(Auth.getUserId() || '') : '';
+            const myUser = typeof Auth !== 'undefined' && typeof Auth.getUser === 'function' ? Auth.getUser() : null;
+            const myIdSet = new Set([myId, myUser?.id, myUser?.globalId, _fleetCanonicalMap[myId]].filter(Boolean).map(String));
             const nowMs = Date.now();
             for (const [sid, s] of Object.entries(val)) {
                 if (!s || typeof s !== 'object') continue;
@@ -588,11 +622,25 @@ const GPSModule = (() => {
                     const info = _fleetDriverInfo[dStr];
                     if (info && info.id) nextDrivers.add(String(info.id));
                     if (info && info.globalId) nextDrivers.add(String(info.globalId));
+
+                    if (s.vehicleId) {
+                        const vIdStr = String(s.vehicleId);
+                        nextVehicleByDriver[dStr] = vIdStr;
+                        if (canon) nextVehicleByDriver[canon] = vIdStr;
+                        if (info && info.id) nextVehicleByDriver[String(info.id)] = vIdStr;
+                        if (info && info.globalId) nextVehicleByDriver[String(info.globalId)] = vIdStr;
+                        if (myIdSet.has(dStr) || (canon && myIdSet.has(canon))) {
+                            nextMyVehicleId = vIdStr;
+                        }
+                    }
                 }
             }
             _activeShiftDrivers = nextDrivers;
             _activeShiftIds = nextIds;
+            _activeShiftVehicleByDriver = nextVehicleByDriver;
+            _myActiveVehicleId = nextMyVehicleId;
             _hasActiveShiftsLoaded = true;
+            _refreshOwnMarkerColor();
             if (_lastPositionsSnapshot) {
                 _updateFleetDriverMarkers(_lastPositionsSnapshot, fleetId);
             }
@@ -860,8 +908,39 @@ const GPSModule = (() => {
             const bgCol = isIrregular ? 'rgba(153, 27, 27, 0.96)' : 'rgba(15, 23, 42, 0.92)';
             const dotCol = isIrregular ? '#ef4444' : (isInRealShift ? '#10b981' : '#38bdf8');
             const subCol = isIrregular ? '#fecaca' : (isInRealShift ? '#6ee7b7' : '#7dd3fc');
-            const carStopA = isIrregular ? '#991b1b' : (isInRealShift ? '#047857' : '#0369a1');
-            const carStopB = isIrregular ? '#ef4444' : (isInRealShift ? '#10b981' : '#38bdf8');
+
+            // Color real del vehículo (solo rojo si tiene desconexión irregular)
+            let rawCarColor = data.vehicleColor || data.carColor || '';
+            if (!rawCarColor) {
+                const candidateDriverKeys = [canonicalKey, entry.rawKey, data.driverId, data.userId, data.globalId].filter(Boolean).map(String);
+                let resolvedVehId = data.vehicleId ? String(data.vehicleId) : null;
+                if (!resolvedVehId) {
+                    for (const dk of candidateDriverKeys) {
+                        if (_activeShiftVehicleByDriver[dk]) {
+                            resolvedVehId = _activeShiftVehicleByDriver[dk];
+                            break;
+                        }
+                    }
+                }
+                if (resolvedVehId && _fleetVehiclesById[resolvedVehId]?.color) {
+                    rawCarColor = _fleetVehiclesById[resolvedVehId].color;
+                } else {
+                    for (const dk of candidateDriverKeys) {
+                        const info = _fleetDriverInfo[dk];
+                        const infoVehId = info && (info.assignedVehicleId || info.vehicleId);
+                        if (infoVehId && _fleetVehiclesById[String(infoVehId)]?.color) {
+                            rawCarColor = _fleetVehiclesById[String(infoVehId)].color;
+                            break;
+                        }
+                        if (_fleetVehicleByDriver[dk]?.color) {
+                            rawCarColor = _fleetVehicleByDriver[dk].color;
+                            break;
+                        }
+                    }
+                }
+            }
+            const carTheme = isIrregular ? _resolveCarTheme('red', 'red') : _resolveCarTheme(rawCarColor, 'gray');
+            const carSvgHtml = _buildCarSvgHtml(heading, carTheme, isNight, `fleet_${safeKey}`);
 
             const html = `
                 <div style="position: relative; width: 22px; height: 40px; box-sizing: border-box; cursor: pointer;">
@@ -872,36 +951,7 @@ const GPSModule = (() => {
                         <span style="color:${subCol}; font-size:9px; font-weight:700;">${speedText}</span>
                     </div>
                     <!-- Vehículo Rotativo -->
-                    <div style="transform: rotate(${heading}deg); transform-origin: center center; transition: transform 0.6s ease-out;">
-                        <svg viewBox="0 0 60 110" width="22" height="40" style="display:block; filter: drop-shadow(0 4px 8px rgba(0,0,0,0.5));">
-                            <defs>
-                                <linearGradient id="bodyGrad_fleet_${safeKey}" x1="0%" y1="0%" x2="100%" y2="0%">
-                                    <stop offset="0%" stop-color="${carStopA}" />
-                                    <stop offset="25%" stop-color="${carStopB}" />
-                                    <stop offset="75%" stop-color="${carStopB}" />
-                                    <stop offset="100%" stop-color="${carStopA}" />
-                                </linearGradient>
-                                <radialGradient id="headlightBeam_fleet_${safeKey}" cx="50%" cy="50%" r="50%">
-                                    <stop offset="0%" stop-color="rgba(255,255,255,0.4)" />
-                                    <stop offset="100%" stop-color="rgba(255,255,255,0)" />
-                                </radialGradient>
-                            </defs>
-                            
-                            ${isNight ? `
-                                <path d="M 15 15 L -10 -40 L 30 -40 Z" fill="url(#headlightBeam_fleet_${safeKey})" filter="blur(5px)" />
-                                <path d="M 45 15 L 70 -40 L 30 -40 Z" fill="url(#headlightBeam_fleet_${safeKey})" filter="blur(5px)" />
-                            ` : ''}
-
-                            <path d="M 12 10 Q 30 -5 48 10 L 52 90 Q 30 115 8 90 Z" fill="rgba(0,0,0,0.3)" filter="blur(2px)" />
-                            <path d="M 14 12 Q 30 -2 46 12 L 50 92 Q 30 110 10 92 Z" fill="url(#bodyGrad_fleet_${safeKey})" stroke="rgba(255,255,255,0.2)" stroke-width="1"/>
-                            <path d="M 18 30 Q 30 20 42 30 L 44 70 Q 30 80 16 70 Z" fill="#020617" stroke="rgba(255,255,255,0.1)" stroke-width="1"/>
-                            
-                            <!-- Luces Delanteras y Traseras -->
-                            <path d="M 15 15 L 23 11 L 21 16 Z" fill="#fff" filter="drop-shadow(0 0 ${isNight ? '8px' : '3px'} #fff)" />
-                            <path d="M 45 15 L 37 11 L 39 16 Z" fill="#fff" filter="drop-shadow(0 0 ${isNight ? '8px' : '3px'} #fff)" />
-                            <path d="M 12 91 Q 30 96 48 91 L 46 89 Q 30 93 14 89 Z" fill="#ef4444" filter="drop-shadow(0 0 ${isNight ? '10px' : '4px'} #ef4444)" />
-                        </svg>
-                    </div>
+                    ${carSvgHtml}
                 </div>
             `;
 
@@ -1273,6 +1323,26 @@ const GPSModule = (() => {
         FleetMapEngine.updateSwitcherButton('gpsMapStyleBtn', _mapStyle);
     }
 
+    // ============ TOGGLE PANTALLA COMPLETA (MODO CONDUCTOR) ============
+    function toggleDriverFullscreen() {
+        const wrapper = document.getElementById('driverMapWrapper');
+        const btn = document.getElementById('gpsDriverFullscreenBtn');
+        if (!wrapper) return;
+
+        const nextIsFs = !wrapper.classList.contains('driver-map-fullscreen');
+        wrapper.classList.toggle('driver-map-fullscreen', nextIsFs);
+        localStorage.setItem('driver_map_fullscreen', nextIsFs ? 'on' : 'off');
+        if (btn) {
+            btn.textContent = nextIsFs ? '🗗 Vista Normal' : '⛶ Pantalla Completa';
+        }
+        if (map && typeof map.resize === 'function') {
+            requestAnimationFrame(() => {
+                try { map.resize(); } catch (_) {}
+                setTimeout(() => { try { map.resize(); } catch (_) {} }, 120);
+            });
+        }
+    }
+
     let currentAudio = null;
     let currentAudioId = null;
 
@@ -1377,11 +1447,17 @@ const GPSModule = (() => {
         if (_ownPositionRef) { try { _ownPositionRef.off(); } catch (_) {} _ownPositionRef = null; }
         if (_fleetDriversRef) { try { _fleetDriversRef.off(); } catch (_) {} _fleetDriversRef = null; }
         if (_fleetUsersRef) { try { _fleetUsersRef.off(); } catch (_) {} _fleetUsersRef = null; }
+        if (_fleetVehiclesRef) { try { _fleetVehiclesRef.off(); } catch (_) {} _fleetVehiclesRef = null; }
         if (_fleetShiftsRef) { try { _fleetShiftsRef.off(); } catch (_) {} _fleetShiftsRef = null; }
         if (_gpsGlobalAlertsRef) { try { _gpsGlobalAlertsRef.off('value'); } catch (_) {} _gpsGlobalAlertsRef = null; }
         if (_gpsFleetAlertsRef) { try { _gpsFleetAlertsRef.off('value'); } catch (_) {} _gpsFleetAlertsRef = null; }
         _activeShiftDrivers = new Set();
         _activeShiftIds = new Set();
+        _fleetVehiclesById = {};
+        _fleetVehicleByDriver = {};
+        _activeShiftVehicleByDriver = {};
+        _myActiveVehicleId = null;
+        _lastOwnState = null;
         _hasActiveShiftsLoaded = false;
         _hasReceivedFirebasePosition = false;
         _lastPositionsSnapshot = null;
@@ -1409,7 +1485,7 @@ const GPSModule = (() => {
     }
 
     return {
-        render, saveToken, simulateGPS, toggleMapStyle, playAudio, cleanup,
+        render, saveToken, simulateGPS, toggleMapStyle, toggleDriverFullscreen, playAudio, cleanup,
         _debug: {
             updateFleetDriverMarkers: _updateFleetDriverMarkers,
             setTestMap: (m) => { map = m; },

@@ -4164,3 +4164,27 @@ body.veh-fs-open {
     background: #78716c !important;
     color: #ffffff !important;
 }
+
+/* Modo Conductor — Pantalla Completa con selector en Mapa GPS */
+.map-container-wrapper.driver-map-fullscreen {
+    position: fixed;
+    inset: 0;
+    z-index: 9500;
+    width: 100vw;
+    height: 100vh !important;
+    height: 100dvh !important;
+    background: var(--bg-primary, #0f172a);
+    padding: 0 !important;
+    margin: 0 !important;
+    gap: 0 !important;
+}
+
+.map-container-wrapper.driver-map-fullscreen .map-header,
+.map-container-wrapper.driver-map-fullscreen #alerts-summary {
+    display: none !important;
+}
+
+.map-container-wrapper.driver-map-fullscreen #live-map {
+    border-radius: 0 !important;
+    border: none !important;
+}
