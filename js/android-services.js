@@ -98,10 +98,13 @@ const AndroidServices = (() => {
                         console.log(`📱 AndroidServices: 🔥 CAPA 1 — Arrancando LocationTrackingService via NativeServiceBridge (intento ${attempts})`);
                         console.log(`📱 AndroidServices: userId=${userId} | driverName=${driverName} | fleetId=${fleetId} | serverUrl=${serverUrl}`);
                         
-                        window.NativeServiceBridge.startTracking(userId, driverName, fleetId, serverUrl);
                         if (userRole && typeof window.NativeServiceBridge.setUserRole === 'function') {
                             window.NativeServiceBridge.setUserRole(userRole);
                         }
+                        if (typeof window.NativeServiceBridge.setShiftActive === 'function') {
+                            window.NativeServiceBridge.setShiftActive(Boolean(shiftId));
+                        }
+                        window.NativeServiceBridge.startTracking(userId, driverName, fleetId, serverUrl);
                         if (typeof window.NativeServiceBridge.setShiftActive === 'function') {
                             window.NativeServiceBridge.setShiftActive(Boolean(shiftId));
                         }

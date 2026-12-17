@@ -256,7 +256,7 @@ if (window.location.hostname === 'localhost' ||
    ============================================ */
 
 const App = (() => {
-    const LOCAL_APP_VERSION = '1.2.271';
+    const LOCAL_APP_VERSION = '1.2.272';
     window.APP_VERSION = LOCAL_APP_VERSION;
 
     let _lastResumeTime = 0; // Top-level App IIFE
@@ -2797,27 +2797,45 @@ const App = (() => {
             const wasLocked = localStorage.getItem('active_shift_state') === 'true';
             const cachedShiftId = localStorage.getItem('active_shift_id');
 
+            // Recopilar todos los alias válidos del chofer (id, globalId, fleetUserId)
+            const currentUser = (typeof Auth.getUser === 'function') ? Auth.getUser() : null;
+            const driverIdSet = new Set([userId, currentUser?.id, currentUser?.globalId, currentUser?.fleetUserId].filter(Boolean).map(String));
+            if (typeof Auth.getFleetUserRecord === 'function') {
+                try {
+                    const fleetRec = await Auth.getFleetUserRecord();
+                    if (fleetRec?.id) driverIdSet.add(String(fleetRec.id));
+                    if (fleetRec?.globalId) driverIdSet.add(String(fleetRec.globalId));
+                } catch (_) {}
+            }
+
             // Lectura directa puntual (<100ms) si ya conocemos active_shift_id
             let activeShift = null;
-            let directShift = null;
+            let directShift = undefined;
+            let directFetchFailed = false;
             if (cachedShiftId) {
-                directShift = await DB.get('shifts', cachedShiftId);
-                if (directShift && String(directShift.driverId) === String(userId) && directShift.status === 'active') {
-                    activeShift = directShift;
+                try {
+                    directShift = await DB.get('shifts', cachedShiftId);
+                    if (directShift && driverIdSet.has(String(directShift.driverId)) && directShift.status === 'active') {
+                        activeShift = directShift;
+                    }
+                } catch (e) {
+                    directFetchFailed = true;
                 }
             }
 
             if (!activeShift) {
                 const activeShifts = await DB.getActiveShifts();
-                activeShift = activeShifts.find(s => String(s.driverId) === String(userId)) || null;
+                activeShift = activeShifts.find(s => s && driverIdSet.has(String(s.driverId))) || null;
 
-                // NUNCA cerrar turno ni borrar active_shift_id por timeout de red o modo offline
-                if (!activeShift && (activeShifts?._isErrorFallback || navigator.onLine === false) && (wasLocked || cachedShiftId)) {
-                    console.warn('⚠️ [GPS] Timeout/offline en syncActiveShiftGPS — se preserva el turno activo local.');
-                    return;
-                }
-                // Si la consulta de activos no encontró nada pero tampoco confirmó cierre de cachedShiftId por error de red
-                if (!activeShift && cachedShiftId && directShift === undefined && navigator.onLine === false) {
+                // NUNCA cerrar turno ni borrar active_shift_id por timeout de red, offline o falla sin confirmación explícita
+                const queryFailed = Boolean(activeShifts?._isErrorFallback) || directFetchFailed || navigator.onLine === false;
+                const explicitlyClosed = Boolean(directShift && (directShift.status === 'completed' || directShift.shiftState === 'FINALIZADO_TURNO'));
+                const confirmedNoCachedShift = !cachedShiftId || (!queryFailed && directShift === undefined);
+
+                if (!activeShift && (wasLocked || cachedShiftId) && (queryFailed || (!explicitlyClosed && !confirmedNoCachedShift))) {
+                    console.warn('⚠️ [GPS] Timeout/offline o verificación inconclusa en syncActiveShiftGPS — se preserva el turno activo local.');
+                    armShiftBackLock();
+                    startShiftHeartbeat();
                     return;
                 }
             }

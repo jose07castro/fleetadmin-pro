@@ -495,7 +495,7 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
         startHeartbeatTimer();
 
         if (isShiftActive) {
-            scheduleKeepAliveAlarmStatic(this, 90000L);
+            scheduleKeepAliveAlarmStatic(this, 60000L);
         }
 
         return START_STICKY; // El sistema lo reinicia si muere
@@ -2030,8 +2030,15 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                 stopLocationUpdates();
                 startLocationUpdates();
                 requestImmediateGpsFix();
+                if (isShiftActive) {
+                    sendSilentHeartbeat();
+                }
 
-                // 2. Confirmar primero en Firebase (status='executed' + appVersion + executedAt) ANTES de recargar WebView
+                // Diferir la recarga del WebView hasta que el chofer vuelva al primer plano
+                // para evitar cortes de sesión o errores de red durante deploys en Render en 2do plano
+                prefs.edit().putBoolean("pending_bg_webview_reload", true).apply();
+
+                // 2. Confirmar primero en Firebase (status='executed' + appVersion + executedAt)
                 String effectiveFleetId = (fleetId != null && !fleetId.trim().isEmpty()) ? fleetId.trim() : "-OnPd8HaV1VZWBnYQQX7";
                 String cmdId = snapshot.child("commandId").getValue(String.class);
                 if (cmdId == null) cmdId = "cmd_" + cmdTs;
@@ -2063,19 +2070,7 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                 fbDb.getReference("driver_positions").child(cleanUid).child("remote_command").updateChildren(execPatch);
                 fbDb.getReference("fleets").child(effectiveFleetId).child("remote_commands").child(cleanUid).child("force_reload").updateChildren(execPatch);
                 fbDb.getReference("fleets").child(effectiveFleetId).child("remote_commands").child(cleanUid).child("ack")
-                    .setValue(ackPayload)
-                    .addOnCompleteListener(task -> {
-                        if (MainActivity.webView != null) {
-                            MainActivity.webView.post(() -> {
-                                try {
-                                    if (MainActivity.webView != null) {
-                                        MainActivity.webView.clearCache(true);
-                                        MainActivity.webView.reload();
-                                    }
-                                } catch (Exception ignored) {}
-                            });
-                        }
-                    });
+                    .setValue(ackPayload);
             } catch (Exception e) {
                 Log.w(TAG, "⚠️ Error procesando remoteRestartListener: " + e.getMessage());
             }
@@ -3100,7 +3095,10 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                 // 2.5 Re-afirmar la notificación ONGOING si el turno sigue activo (protege contra descarte en Android 14+)
                 if (isShiftActive) {
                     updateStatusNotification();
-                    scheduleKeepAliveAlarmStatic(LocationTrackingService.this, 90000L);
+                    scheduleKeepAliveAlarmStatic(LocationTrackingService.this, 60000L);
+                    if (System.currentTimeMillis() - lastHeartbeatTime >= 50000L) {
+                        sendSilentHeartbeat();
+                    }
                 }
 
                 long refTs = (lastGPSTimestamp > 0) ? lastGPSTimestamp : serviceStartTime;
@@ -3358,6 +3356,19 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
     // SISTEMA DE MONITOREO DE ESTADO Y DESCONEXIÓN (Heartbeats & GPS)
     // ================================================================
 
+    public void triggerKeepAliveHeartbeatIfDue() {
+        try {
+            acquireWakeLock();
+            FirebaseDatabase.getInstance().goOnline();
+        } catch (Exception ignored) {}
+        if (!isShiftActive) return;
+        long now = System.currentTimeMillis();
+        if (now - lastHeartbeatTime >= 50000L) {
+            Log.i(TAG, "🛡️ [KEEPALIVE] Disparando latido de respaldo desde AlarmManager/Doze");
+            sendSilentHeartbeat();
+        }
+    }
+
     private void startHeartbeatTimer() {
         if (heartbeatHandler != null && heartbeatRunnable != null) {
             heartbeatHandler.removeCallbacks(heartbeatRunnable);
@@ -3373,7 +3384,7 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                     checkAndReportPermissions();
 
                     long now = System.currentTimeMillis();
-                    if (now - lastHeartbeatTime >= 55000) { // Latido puntual cada 60s mientras el turno esté en IN_PROGRESS
+                    if (now - lastHeartbeatTime >= 45000L) { // Latido puntual cada <= 55s mientras el turno esté en IN_PROGRESS
                         Log.i(TAG, "🏓 Enviando latido (heartbeat) de turno IN_PROGRESS...");
                         sendSilentHeartbeat();
                     }
@@ -3385,10 +3396,12 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                     }
                 }
                 
-                heartbeatHandler.postDelayed(this, 60000); // Revisar cada 60 segundos
+                long elapsed = System.currentTimeMillis() - lastHeartbeatTime;
+                long nextDelay = Math.max(15000L, Math.min(55000L, 55000L - elapsed));
+                heartbeatHandler.postDelayed(this, nextDelay);
             }
         };
-        heartbeatHandler.postDelayed(heartbeatRunnable, 60000);
+        heartbeatHandler.postDelayed(heartbeatRunnable, 55000L);
     }
 
     private Boolean lastBgLocationOk = null;

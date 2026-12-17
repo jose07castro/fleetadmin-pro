@@ -390,6 +390,18 @@ public class MainActivity extends BridgeActivity {
                 serviceIntent.putExtra("isShiftActive", prefs.getBoolean("is_shift_active", false));
                 androidx.core.content.ContextCompat.startForegroundService(this, serviceIntent);
             }
+            if (prefs.getBoolean("pending_bg_webview_reload", false) && webView != null) {
+                prefs.edit().putBoolean("pending_bg_webview_reload", false).apply();
+                Log.i(TAG, "🔄 [REMOTE-RESTART] Aplicando recarga WebView diferida al volver al primer plano...");
+                webView.post(() -> {
+                    try {
+                        if (webView != null) {
+                            webView.clearCache(true);
+                            webView.reload();
+                        }
+                    } catch (Exception ignored) {}
+                });
+            }
         } catch (Exception e) {
             Log.e(TAG, "⚠️ Error en auto-recovery de servicio en onResume: " + e.getMessage());
         }
@@ -494,8 +506,10 @@ public class MainActivity extends BridgeActivity {
          */
         @JavascriptInterface
         public void startTracking(String userId, String driverName, String fleetId, String serverUrl) {
+            boolean savedShiftActive = LocationTrackingService.isShiftActive;
             try {
                 SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                savedShiftActive = prefs.getBoolean("is_shift_active", LocationTrackingService.isShiftActive);
                 SharedPreferences.Editor editor = prefs.edit();
                 editor.putString("userId", userId);
                 if (driverName != null) editor.putString("driverName", driverName);
@@ -505,13 +519,14 @@ public class MainActivity extends BridgeActivity {
             } catch (Exception e) {
                 Log.e(TAG, "Error guardando credenciales en SharedPreferences:", e);
             }
-            Log.i(TAG, "📱 JS → startTracking('" + userId + "', '" + driverName + "', '" + fleetId + "', '" + serverUrl + "')");
+            Log.i(TAG, "📱 JS → startTracking('" + userId + "', '" + driverName + "', '" + fleetId + "', '" + serverUrl + "', shift=" + savedShiftActive + ")");
             
             Intent serviceIntent = new Intent(MainActivity.this, LocationTrackingService.class);
             serviceIntent.putExtra("userId", userId);
             serviceIntent.putExtra("driverName", driverName);
             serviceIntent.putExtra("fleetId", fleetId);
             serviceIntent.putExtra("serverUrl", serverUrl);
+            serviceIntent.putExtra("isShiftActive", savedShiftActive);
             
             androidx.core.content.ContextCompat.startForegroundService(MainActivity.this, serviceIntent);
         }

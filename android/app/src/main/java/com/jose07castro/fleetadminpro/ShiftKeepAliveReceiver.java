@@ -54,9 +54,13 @@ public class ShiftKeepAliveReceiver extends BroadcastReceiver {
                 ContextCompat.startForegroundService(context, serviceIntent);
             }
 
-            // Si el turno sigue activo, reprogramar el próximo ciclo de vigilancia
+            if (isShiftActive && LocationTrackingService.instance != null) {
+                LocationTrackingService.instance.triggerKeepAliveHeartbeatIfDue();
+            }
+
+            // Si el turno sigue activo, reprogramar el próximo ciclo de vigilancia (60s para vencer Doze)
             if (isShiftActive) {
-                LocationTrackingService.scheduleKeepAliveAlarmStatic(context, 90000L);
+                LocationTrackingService.scheduleKeepAliveAlarmStatic(context, 60000L);
             }
         } catch (Exception e) {
             Log.e(TAG, "⚠️ [KEEPALIVE-RECEIVER] Error al revivir LocationTrackingService:", e);

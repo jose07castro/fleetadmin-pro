@@ -653,7 +653,13 @@ const ShiftsModule = (() => {
                 // Guardar caché puntual del turno activo para resiliencia offline
                 try { localStorage.setItem(`fleetadmin_cache_shifts_${activeShift.id}`, JSON.stringify(activeShift)); } catch (ce) { /* quota */ }
                 // Sincronizar estado turno activo en AndroidServices y bloqueo/heartbeat Web
-                if (typeof AndroidServices !== 'undefined' && typeof AndroidServices.setShiftActive === 'function') { AndroidServices.setShiftActive(true); }
+                if (typeof AndroidServices !== 'undefined') {
+                    const activeVeh = vehicles.find(v => v && String(v.id) === String(activeShift.vehicleId));
+                    if (typeof AndroidServices.enableForegroundService === 'function' && (!AndroidServices.isTrackingActive || !AndroidServices.isTrackingActive())) {
+                        AndroidServices.enableForegroundService(activeShift.id, activeVeh ? activeVeh.plate : null);
+                    }
+                    if (typeof AndroidServices.setShiftActive === 'function') { AndroidServices.setShiftActive(true); }
+                }
                 if (typeof App !== 'undefined') {
                     if (typeof App.armShiftBackLock === 'function') App.armShiftBackLock();
                     if (typeof App.startShiftHeartbeat === 'function') App.startShiftHeartbeat();
