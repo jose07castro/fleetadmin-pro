@@ -647,75 +647,9 @@ const LoginModule = (() => {
     let currentVerificationCode = '';
 
     function showPassengerRegister() {
-        // Generate a dynamic verification code: PAS- followed by 4 random digits
-        const codeDigits = Math.floor(1000 + Math.random() * 9000);
-        currentVerificationCode = `PAS-${codeDigits}`;
-
-        Components.showModal(
-            `🙋 ${I18n.t('register_passenger')}`,
-            `
-                <p style="text-align:center; color:var(--text-secondary); margin-bottom:var(--space-4); font-size:var(--font-size-sm);">
-                    ${I18n.t('register_passenger_subtitle')}
-                </p>
-                <div class="form-group">
-                    <label class="form-label">${I18n.t('login_name')} (Tal cual figura en tu DNI)</label>
-                    <input type="text" class="form-input" id="passName"
-                        placeholder="Ej: Juan Perez" autocomplete="off">
-                </div>
-                <div class="form-group">
-                    <label class="form-label">Número de DNI</label>
-                    <input type="text" class="form-input" id="passDni"
-                        placeholder="Ej: 12345678" autocomplete="off" inputmode="numeric">
-                </div>
-                <div class="form-group">
-                    <label class="form-label">${I18n.t('register_passenger_address')}</label>
-                    <input type="text" class="form-input" id="passAddress"
-                        placeholder="Ej: Av. Siempreviva 742" autocomplete="off">
-                </div>
-                <div class="form-group">
-                    <label class="form-label">${I18n.t('login_pin')} (${I18n.t('login_pin_hint')})</label>
-                    <input type="password" class="form-input" id="passPin"
-                        placeholder="${I18n.t('login_pin_placeholder')}" maxlength="15" inputmode="numeric">
-                </div>
-                <div class="form-group">
-                    <label class="form-label">${I18n.t('register_confirm_pin')}</label>
-                    <input type="password" class="form-input" id="passPinConfirm"
-                        placeholder="${I18n.t('login_pin_placeholder')}" maxlength="15" inputmode="numeric">
-                </div>
-                
-                <hr style="border:none; border-top:1px solid rgba(255,255,255,0.1); margin:var(--space-4) 0;">
-                
-                <div style="background: rgba(59, 130, 246, 0.1); border: 1px solid rgba(59, 130, 246, 0.3); border-radius: var(--radius-md); padding: var(--space-3); margin-bottom: var(--space-4);">
-                    <h4 style="color: #60a5fa; margin-bottom: 4px; font-weight: 600;">${I18n.t('register_passenger_selfie_alert')}</h4>
-                    <p style="color: var(--text-secondary); font-size: 0.85rem; line-height: 1.4; margin: 0;">
-                        ${I18n.t('register_passenger_selfie_desc')}
-                    </p>
-                    <div style="text-align: center; margin-top: var(--space-3); margin-bottom: var(--space-2);">
-                        <span id="passVerificationCode" style="font-family: monospace; font-size: 1.5rem; font-weight: 700; color: #fff; background: rgba(255,255,255,0.1); padding: var(--space-2) var(--space-4); border-radius: var(--radius-sm); border: 1px dashed rgba(255,255,255,0.3); display: inline-block; letter-spacing: 2px;">
-                            ${currentVerificationCode}
-                        </span>
-                    </div>
-                </div>
-
-                <div class="form-group">
-                    <label class="form-label">${I18n.t('register_passenger_dni_front')}</label>
-                    <input type="file" id="passDniFront" accept="image/*" class="form-input" style="padding:10px;">
-                </div>
-                <div class="form-group">
-                    <label class="form-label">${I18n.t('register_passenger_selfie')}</label>
-                    <input type="file" id="passSelfie" accept="image/*" class="form-input" style="padding:10px;">
-                </div>
-
-                <div id="passError" class="form-error" style="text-align:center; margin-bottom:var(--space-2); display:none;"></div>
-                <div id="passLoading" style="display:none; text-align:center; margin-bottom:var(--space-3); color: #60a5fa; font-weight:600; font-size:0.9rem;">
-                    🤖 Verificando identidad y selfie con IA... (puede tardar unos 15 segundos)
-                </div>
-            `,
-            `
-                <button class="btn btn-secondary" onclick="Components.closeModal()" id="btnCancelPassReg">${I18n.t('cancel')}</button>
-                <button class="btn btn-primary" onclick="LoginModule.doPassengerRegister()" id="btnSubmitPassReg">${I18n.t('register_btn')}</button>
-            `
-        );
+        if (typeof Router !== 'undefined' && typeof Router.navigate === 'function') {
+            Router.navigate('passenger-register');
+        }
     }
 
     async function doPassengerRegister() {

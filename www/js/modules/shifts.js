@@ -895,6 +895,9 @@ const ShiftsModule = (() => {
                 </div>
             </div>
 
+            <!-- Pasajero Asignado (Solo viaje activo con autorización de selfie) -->
+            <div id="driverAssignedPassengerBox"></div>
+
             <!-- Botón SOS de Emergencia (solo chofer en turno activo) -->
             ${Auth.isDriver() && typeof SOSModule !== 'undefined' ? SOSModule.renderSOSButton(shift.id, shift.vehicleId, vehicle ? `${vehicle.name} — ${vehicle.plate}` : '') : ''}
 
@@ -932,6 +935,15 @@ const ShiftsModule = (() => {
 
         // Iniciar timer en tiempo real después de renderizar
         setTimeout(() => startTimer(shift), 100);
+        setTimeout(() => {
+            if (typeof Router !== 'undefined' && typeof Router.loadModule === 'function') {
+                Router.loadModule('passengers').then(() => {
+                    if (typeof PassengersModule !== 'undefined' && typeof PassengersModule.hydrateDriverAssignedPassenger === 'function') {
+                        PassengersModule.hydrateDriverAssignedPassenger('driverAssignedPassengerBox');
+                    }
+                }).catch(() => {});
+            }
+        }, 120);
 
         return html;
     }

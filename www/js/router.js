@@ -19,6 +19,7 @@ const Router = (() => {
         settings: 'js/modules/settings.js',
         community: 'js/modules/community.js',
         applicants: 'js/modules/applicants.js',
+        passengers: 'js/modules/passengers.js',
         balances: 'js/modules/balances.js',
         'vehicle-costs': 'js/modules/vehicle-costs.js',
         invoicing: 'js/modules/invoicing.js',
@@ -57,6 +58,8 @@ const Router = (() => {
         'complete-profile': async () => { await _loadModuleScript(modulePaths.settings); return SettingsModule.renderCompleteProfile() },
         apply: async () => { await _loadModuleScript(modulePaths.applicants); return ApplicantsModule.renderApply() },
         applicants: async () => { await _loadModuleScript(modulePaths.applicants); return ApplicantsModule.renderAdmin() },
+        'passenger-register': async () => { await _loadModuleScript(modulePaths.passengers); return PassengersModule.renderRegister() },
+        passengers: async () => { await _loadModuleScript(modulePaths.passengers); return PassengersModule.renderAdmin() },
     };
 
     async function navigate(route) {
@@ -70,12 +73,12 @@ const Router = (() => {
         }
 
         // Si no está logueado, forzar login
-        if (!Auth.isLoggedIn() && route !== 'login' && route !== 'apply') {
+        if (!Auth.isLoggedIn() && route !== 'login' && route !== 'apply' && route !== 'passenger-register') {
             route = 'login';
         }
 
         // Verificar permisos
-        if (route !== 'login' && route !== 'apply' && route !== 'complete-profile' && !Auth.canAccess(route)) {
+        if (route !== 'login' && route !== 'apply' && route !== 'passenger-register' && route !== 'complete-profile' && !Auth.canAccess(route)) {
             const defaultRoutes = {
                 owner: 'dashboard',
                 driver: 'shifts',
@@ -88,7 +91,7 @@ const Router = (() => {
         // Bloqueo/Desbloqueo inteligente de perfil para conductores
         // Si el perfil está incompleto, fuerza 'complete-profile'. 
         // Si está completo y el usuario está en 'complete-profile', lo libera al Default Route.
-        if (Auth.isLoggedIn() && Auth.isDriver() && !(typeof Auth.hasAdminCapability === 'function' && Auth.hasAdminCapability()) && route !== 'login' && route !== 'apply') {
+        if (Auth.isLoggedIn() && Auth.isDriver() && !(typeof Auth.hasAdminCapability === 'function' && Auth.hasAdminCapability()) && route !== 'login' && route !== 'apply' && route !== 'passenger-register') {
             Auth.isProfileComplete().then(profileOk => {
                 if (!profileOk) {
                     if (Router.getCurrentRoute() !== 'complete-profile') {
@@ -143,7 +146,7 @@ const Router = (() => {
                 if (!content && route !== 'login' && route !== 'apply') {
                     throw new Error('El módulo no devolvió contenido');
                 }
-                if (route === 'login' || route === 'apply' || route === 'complete-profile') {
+                if (route === 'login' || route === 'apply' || route === 'passenger-register' || route === 'complete-profile') {
                     app.innerHTML = content;
                     if (route === 'login') {
                         if (typeof LoginModule !== 'undefined' && typeof LoginModule.init === 'function') {

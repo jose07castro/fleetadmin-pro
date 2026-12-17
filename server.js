@@ -20,6 +20,9 @@ const SpeedInfractions = require('./services/speedInfractions');
 // Importar Servicio de Facturación Electrónica ARCA (Punto Remis - Factura C)
 const ArcaInvoicing = require('./services/arcaInvoicing');
 
+// Importar Servicio de Verificación de Pasajeros ("Cliente Seguro" con Gemini Vision)
+const PassengerVerification = require('./services/passengerVerification');
+
 // Habilitar CORS para todas las peticiones (requerido para clientes Capacitor/móviles)
 app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -3762,6 +3765,483 @@ Devuelve ÚNICAMENTE un objeto JSON con el siguiente formato, sin ningún format
             error: 'Error procesando las imágenes con IA. Intenta de nuevo.',
             details: e.message 
         });
+    }
+});
+
+
+// ============================================
+// MÓDULO CLIENTE SEGURO: Registro, Gemini Vision, Gestión Admin y Privacidad por Roles
+// ============================================
+const PASSENGER_ADMIN_KNOWN_IDS = new Set([
+    '-On0KIi70SzV5wWql98t',
+    '-OnPdA3C3oquFdRo848P',
+    '-On2AZpey9Ol-UUZprKJ',
+    '-OnPdAAqEynBhS_tCDoI'
+]);
+
+async function _isAuthorizedPassengerAdmin(db, fleetId, requesterId) {
+    const cleanReqId = String(requesterId || '').trim();
+    if (!db || !cleanReqId) return false;
+    if (PASSENGER_ADMIN_KNOWN_IDS.has(cleanReqId)) return true;
+    try {
+        const [fleetUsersSnap, globalUsersSnap] = await Promise.all([
+            db.ref(`fleets/${fleetId}/users`).once('value'),
+            db.ref('globalUsers').once('value').catch(() => null)
+        ]);
+        const checkUserMap = (mapVal, requireFleet) => {
+            if (!mapVal) return false;
+            for (const [k, u] of Object.entries(mapVal)) {
+                if (!u || typeof u !== 'object') continue;
+                const uid = String(u.id || k || '');
+                const gid = String(u.globalId || '');
+                if (uid !== cleanReqId && gid !== cleanReqId && String(k) !== cleanReqId) continue;
+                if (requireFleet && u.fleetId && String(u.fleetId) !== String(fleetId)) continue;
+                const rolesArr = Array.isArray(u.roles) ? u.roles : [];
+                if (
+                    u.role === 'owner' || u.role === 'titular' || u.role === 'admin' ||
+                    u.isAdmin === true || u.isAdmin === 'true' ||
+                    rolesArr.includes('admin') || rolesArr.includes('owner') || rolesArr.includes('titular')
+                ) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (checkUserMap(fleetUsersSnap ? fleetUsersSnap.val() : null, false)) return true;
+        if (checkUserMap(globalUsersSnap ? globalUsersSnap.val() : null, true)) return true;
+    } catch (_) {}
+    return false;
+}
+
+async function _savePassengerImage(fleetId, passengerId, kind, dataUrl) {
+    const cleanDataUrl = String(dataUrl || '').trim();
+    if (!cleanDataUrl) return '';
+    try {
+        const match = cleanDataUrl.match(/^data:([^;]+);base64,(.+)$/i);
+        const mimeType = match ? match[1] : 'image/jpeg';
+        const base64Body = match ? match[2] : cleanDataUrl;
+        const buffer = Buffer.from(base64Body, 'base64');
+        const { getStorage, getDownloadURL } = require('firebase-admin/storage');
+        const bucket = getStorage().bucket();
+        if (bucket) {
+            const ext = mimeType.includes('png') ? 'png' : 'jpg';
+            const file = bucket.file(`passengers/${fleetId}/${passengerId}/${kind}_${Date.now()}.${ext}`);
+            await file.save(buffer, {
+                metadata: {
+                    contentType: mimeType,
+                    cacheControl: 'private, max-age=86400'
+                }
+            });
+            const url = await getDownloadURL(file);
+            if (url) return url;
+        }
+    } catch (storageErr) {
+        console.warn(`⚠️ [PASSENGERS] Storage fallback a DataURL para ${kind}:`, storageErr.message);
+    }
+    return cleanDataUrl.startsWith('data:') ? cleanDataUrl : `data:image/jpeg;base64,${cleanDataUrl}`;
+}
+
+// 1. Registro y Verificación de Pasajeros con Gemini Vision
+app.post('/api/passengers/register-verify', async (req, res) => {
+    try {
+        const body = req.body || {};
+        const {
+            fleetId,
+            whatsapp,
+            pin,
+            dniFrontBase64,
+            dniBackBase64,
+            selfieBase64,
+            autoriza_selfie_chofer,
+            autoriza_selfie_fecha,
+            userId
+        } = body;
+
+        if (autoriza_selfie_chofer !== true) {
+            return res.status(400).json({
+                ok: false,
+                error: 'Debes aceptar la autorización obligatoria para que tu selfie sea visible al conductor durante el viaje.'
+            });
+        }
+        if (!whatsapp || !String(whatsapp).trim()) {
+            return res.status(400).json({ ok: false, error: 'El número de teléfono / WhatsApp es obligatorio.' });
+        }
+        if (!dniFrontBase64 || !dniBackBase64 || !selfieBase64) {
+            return res.status(400).json({ ok: false, error: 'Las fotos del DNI frente, DNI dorso y selfie en vivo son obligatorias.' });
+        }
+
+        const db = WhatsappBot.getDb();
+        if (!db) {
+            return res.status(503).json({ ok: false, error: 'Base de datos no disponible en este momento.' });
+        }
+
+        const resolvedFleetId = await _resolveServerFleetId(fleetId);
+        const aiResult = await PassengerVerification.verifyPassengerWithGemini({
+            dniFrontBase64,
+            dniBackBase64,
+            selfieBase64,
+            whatsapp
+        });
+
+        const passengerRef = db.ref(`fleets/${resolvedFleetId}/passengers`).push();
+        const passengerId = passengerRef.key;
+        const nowIso = new Date().toISOString();
+        const authFechaIso = autoriza_selfie_fecha ? new Date(autoriza_selfie_fecha).toISOString() : nowIso;
+
+        const [frontUrl, backUrl, selfieUrl] = await Promise.all([
+            _savePassengerImage(resolvedFleetId, passengerId, 'dni_frente', dniFrontBase64),
+            _savePassengerImage(resolvedFleetId, passengerId, 'dni_dorso', dniBackBase64),
+            _savePassengerImage(resolvedFleetId, passengerId, 'selfie', selfieBase64)
+        ]);
+
+        const extracted = aiResult.extracted || {};
+        const nombreCompleto = [extracted.nombre, extracted.apellido].filter(Boolean).join(' ').trim() || 'Pasajero en Revisión';
+
+        // Crear o vincular cuenta de acceso rol 'passenger' si envió PIN válido (>=4)
+        let globalId = userId ? String(userId) : null;
+        let hashedPin = null;
+        if (pin && String(pin).trim().length >= 4) {
+            hashedPin = bcrypt.hashSync(String(pin).trim(), 10);
+            if (!globalId) {
+                const gRef = db.ref('globalUsers').push();
+                globalId = gRef.key;
+                await gRef.set({
+                    id: globalId,
+                    name: nombreCompleto,
+                    pin: hashedPin,
+                    role: 'passenger',
+                    fleetId: resolvedFleetId,
+                    passengerId,
+                    whatsapp: String(whatsapp).trim(),
+                    createdAt: nowIso
+                });
+                const uRef = db.ref(`fleets/${resolvedFleetId}/users`).push();
+                await uRef.set({
+                    id: uRef.key,
+                    name: nombreCompleto,
+                    pin: hashedPin,
+                    role: 'passenger',
+                    globalId,
+                    passengerId,
+                    whatsapp: String(whatsapp).trim(),
+                    estado_cliente: aiResult.estado,
+                    autoriza_selfie_chofer: true,
+                    createdAt: nowIso
+                });
+            }
+        }
+
+        const passengerRecord = {
+            id: passengerId,
+            fleetId: resolvedFleetId,
+            globalId: globalId || null,
+            nombre: extracted.nombre || '',
+            apellido: extracted.apellido || '',
+            nombre_completo: nombreCompleto,
+            dni: extracted.dni || '',
+            fecha_nacimiento: extracted.fecha_nacimiento || '',
+            domicilio: extracted.domicilio || '',
+            sexo: extracted.sexo || '',
+            whatsapp: String(whatsapp).trim(),
+            estado: aiResult.estado,
+            motivo_revision: aiResult.motivo || '',
+            autoriza_selfie_chofer: true,
+            autoriza_selfie_fecha: authFechaIso,
+            foto_dni_frente: frontUrl,
+            foto_dni_dorso: backUrl,
+            foto_selfie: selfieUrl,
+            verificacion_gemini: {
+                dni_legible_y_real: Boolean(aiResult.checks?.dni_legible_y_real),
+                caras_coinciden: Boolean(aiResult.checks?.caras_coinciden),
+                selfie_coincide: Boolean(aiResult.checks?.selfie_coincide),
+                aprobado: Boolean(aiResult.aprobado),
+                motivo: aiResult.motivo || '',
+                modelo: aiResult.modelo || null,
+                analizado_at: nowIso
+            },
+            createdAt: nowIso,
+            updatedAt: nowIso
+        };
+
+        await passengerRef.set(passengerRecord);
+
+        return res.json({
+            ok: true,
+            passengerId,
+            fleetId: resolvedFleetId,
+            estado: passengerRecord.estado,
+            motivo_revision: passengerRecord.motivo_revision,
+            extracted: {
+                nombre: passengerRecord.nombre,
+                apellido: passengerRecord.apellido,
+                dni: passengerRecord.dni,
+                fecha_nacimiento: passengerRecord.fecha_nacimiento,
+                domicilio: passengerRecord.domicilio,
+                sexo: passengerRecord.sexo
+            },
+            autoriza_selfie_chofer: true,
+            autoriza_selfie_fecha: authFechaIso,
+            userAccount: globalId ? {
+                id: globalId,
+                name: nombreCompleto,
+                pin: hashedPin,
+                role: 'passenger',
+                fleetId: resolvedFleetId,
+                passengerId
+            } : null
+        });
+    } catch (e) {
+        console.error('❌ [PASSENGERS] Error en /api/passengers/register-verify:', e.message);
+        return res.status(500).json({ ok: false, error: 'Error al procesar y guardar la verificación del pasajero.' });
+    }
+});
+
+// 2. Listar Pasajeros (SOLO Administrador)
+app.get('/api/passengers', async (req, res) => {
+    try {
+        const db = WhatsappBot.getDb();
+        if (!db) return res.status(503).json({ ok: false, error: 'Base de datos no disponible.' });
+
+        const fleetId = await _resolveServerFleetId(req.query.fleetId);
+        const requesterId = req.query.requesterId || req.headers['x-requester-id'];
+        const isAdmin = await _isAuthorizedPassengerAdmin(db, fleetId, requesterId);
+        if (!isAdmin) {
+            return res.status(403).json({ ok: false, error: 'Acceso denegado: solo el Administrador puede ver fichas y DNI de pasajeros.' });
+        }
+
+        const estadoFiltro = String(req.query.estado || '').trim();
+        const [passSnap, tripsSnap] = await Promise.all([
+            db.ref(`fleets/${fleetId}/passengers`).once('value'),
+            db.ref(`fleets/${fleetId}/passenger_trips`).once('value')
+        ]);
+
+        const passObj = passSnap.val() || {};
+        const tripsObj = tripsSnap.val() || {};
+        const activeTripByPassenger = {};
+        for (const [tid, t] of Object.entries(tripsObj)) {
+            if (!t || typeof t !== 'object') continue;
+            if (t.status === 'active' || t.status === 'assigned' || t.status === 'in_progress') {
+                if (t.passengerId) activeTripByPassenger[String(t.passengerId)] = { ...t, id: t.id || tid };
+            }
+        }
+
+        let list = Object.entries(passObj).map(([k, p]) => ({
+            ...p,
+            id: (p && p.id) || k,
+            activeTrip: activeTripByPassenger[(p && p.id) || k] || null
+        }));
+
+        if (estadoFiltro && ['cliente_seguro', 'pendiente_revision', 'bloqueado'].includes(estadoFiltro)) {
+            list = list.filter(p => p.estado === estadoFiltro);
+        }
+
+        list.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+        return res.json({ ok: true, passengers: list });
+    } catch (e) {
+        console.error('❌ [PASSENGERS] Error en GET /api/passengers:', e.message);
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+// 3. Aprobar o Bloquear Pasajero manualmente (SOLO Administrador)
+app.post('/api/passengers/:id/status', async (req, res) => {
+    try {
+        const db = WhatsappBot.getDb();
+        if (!db) return res.status(503).json({ ok: false, error: 'Base de datos no disponible.' });
+
+        const passengerId = String(req.params.id || '').trim();
+        const { fleetId: rawFleetId, requesterId, estado, motivo_revision } = req.body || {};
+        const fleetId = await _resolveServerFleetId(rawFleetId);
+
+        const isAdmin = await _isAuthorizedPassengerAdmin(db, fleetId, requesterId);
+        if (!isAdmin) {
+            return res.status(403).json({ ok: false, error: 'Acceso denegado: solo el Administrador puede modificar el estado de un pasajero.' });
+        }
+
+        if (!['cliente_seguro', 'pendiente_revision', 'bloqueado'].includes(estado)) {
+            return res.status(400).json({ ok: false, error: 'Estado inválido.' });
+        }
+
+        const ref = db.ref(`fleets/${fleetId}/passengers/${passengerId}`);
+        const snap = await ref.once('value');
+        if (!snap.exists()) {
+            return res.status(404).json({ ok: false, error: 'Pasajero no encontrado.' });
+        }
+
+        const nowIso = new Date().toISOString();
+        const patch = {
+            estado,
+            revisado_por: String(requesterId),
+            revisado_at: nowIso,
+            updatedAt: nowIso
+        };
+        if (typeof motivo_revision === 'string') {
+            patch.motivo_revision = motivo_revision.trim();
+        } else if (estado === 'cliente_seguro') {
+            patch.motivo_revision = 'Aprobado manualmente por Administrador.';
+        } else if (estado === 'bloqueado') {
+            patch.motivo_revision = 'Bloqueado/Rechazado por Administrador.';
+        }
+
+        await ref.update(patch);
+
+        // Sincronizar estado en users si existe usuario vinculado
+        try {
+            const uSnap = await db.ref(`fleets/${fleetId}/users`).once('value');
+            const usersMap = uSnap.val() || {};
+            for (const [uk, u] of Object.entries(usersMap)) {
+                if (u && String(u.passengerId || '') === passengerId) {
+                    await db.ref(`fleets/${fleetId}/users/${uk}`).update({ estado_cliente: estado });
+                }
+            }
+        } catch (_) {}
+
+        return res.json({ ok: true, id: passengerId, ...patch });
+    } catch (e) {
+        console.error('❌ [PASSENGERS] Error en POST /api/passengers/:id/status:', e.message);
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+// 4. Asignar viaje activo a un conductor (SOLO Administrador)
+app.post('/api/passengers/:id/assign-trip', async (req, res) => {
+    try {
+        const db = WhatsappBot.getDb();
+        if (!db) return res.status(503).json({ ok: false, error: 'Base de datos no disponible.' });
+
+        const passengerId = String(req.params.id || '').trim();
+        const { fleetId: rawFleetId, requesterId, driverId, driverName, origen, destino } = req.body || {};
+        const fleetId = await _resolveServerFleetId(rawFleetId);
+
+        const isAdmin = await _isAuthorizedPassengerAdmin(db, fleetId, requesterId);
+        if (!isAdmin) {
+            return res.status(403).json({ ok: false, error: 'Acceso denegado: solo el Administrador puede asignar viajes.' });
+        }
+        if (!driverId) {
+            return res.status(400).json({ ok: false, error: 'Debe seleccionar un conductor.' });
+        }
+
+        const pSnap = await db.ref(`fleets/${fleetId}/passengers/${passengerId}`).once('value');
+        const passenger = pSnap.val();
+        if (!passenger) {
+            return res.status(404).json({ ok: false, error: 'Pasajero no encontrado.' });
+        }
+        if (passenger.estado === 'bloqueado') {
+            return res.status(400).json({ ok: false, error: 'No se puede asignar un viaje a un pasajero bloqueado.' });
+        }
+
+        const nowIso = new Date().toISOString();
+        const tripRef = db.ref(`fleets/${fleetId}/passenger_trips`).push();
+        const trip = {
+            id: tripRef.key,
+            fleetId,
+            passengerId,
+            driverId: String(driverId),
+            driverName: String(driverName || 'Conductor'),
+            origen: String(origen || '').trim(),
+            destino: String(destino || '').trim(),
+            status: 'active',
+            createdAt: nowIso,
+            updatedAt: nowIso
+        };
+        await tripRef.set(trip);
+        return res.json({ ok: true, trip });
+    } catch (e) {
+        console.error('❌ [PASSENGERS] Error en assign-trip:', e.message);
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+// 5. Finalizar viaje activo (oculta selfie al conductor inmediatamente)
+app.post('/api/passenger-trips/:tripId/finish', async (req, res) => {
+    try {
+        const db = WhatsappBot.getDb();
+        if (!db) return res.status(503).json({ ok: false, error: 'Base de datos no disponible.' });
+
+        const tripId = String(req.params.tripId || '').trim();
+        const { fleetId: rawFleetId } = req.body || {};
+        const fleetId = await _resolveServerFleetId(rawFleetId);
+        const ref = db.ref(`fleets/${fleetId}/passenger_trips/${tripId}`);
+        const snap = await ref.once('value');
+        if (!snap.exists()) {
+            return res.status(404).json({ ok: false, error: 'Viaje no encontrado.' });
+        }
+        const nowIso = new Date().toISOString();
+        await ref.update({ status: 'completed', endedAt: nowIso, updatedAt: nowIso });
+        return res.json({ ok: true, tripId, status: 'completed', endedAt: nowIso });
+    } catch (e) {
+        console.error('❌ [PASSENGERS] Error en finish trip:', e.message);
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+// 6. Consulta del Conductor sobre pasajero asignado (PRIVACIDAD ESTRICTA: nunca DNI ni domicilio)
+app.get('/api/driver/active-passenger', async (req, res) => {
+    try {
+        const db = WhatsappBot.getDb();
+        if (!db) return res.status(503).json({ ok: false, error: 'Base de datos no disponible.' });
+
+        const fleetId = await _resolveServerFleetId(req.query.fleetId);
+        const driverId = String(req.query.driverId || '').trim();
+        if (!driverId) {
+            return res.json({ ok: true, hasActiveTrip: false, trip: null, passenger: null });
+        }
+
+        const ctx = await _getCanonicalFleetContext(db).catch(() => null);
+        const driverAliasSet = new Set([driverId]);
+        if (ctx && ctx.aliasToIds && ctx.aliasToIds[driverId]) {
+            for (const a of ctx.aliasToIds[driverId]) driverAliasSet.add(String(a));
+        }
+
+        const tripsSnap = await db.ref(`fleets/${fleetId}/passenger_trips`).once('value');
+        const tripsMap = tripsSnap.val() || {};
+        let activeTrip = null;
+        for (const [tid, t] of Object.entries(tripsMap)) {
+            if (!t || typeof t !== 'object') continue;
+            const isTripActive = (t.status === 'active' || t.status === 'assigned' || t.status === 'in_progress');
+            if (!isTripActive) continue;
+            if (driverAliasSet.has(String(t.driverId || ''))) {
+                activeTrip = { ...t, id: t.id || tid };
+                break;
+            }
+        }
+
+        if (!activeTrip || !activeTrip.passengerId) {
+            return res.json({ ok: true, hasActiveTrip: false, trip: null, passenger: null });
+        }
+
+        const pSnap = await db.ref(`fleets/${fleetId}/passengers/${activeTrip.passengerId}`).once('value');
+        const p = pSnap.val();
+        if (!p || p.estado === 'bloqueado') {
+            return res.json({ ok: true, hasActiveTrip: false, trip: null, passenger: null });
+        }
+
+        // PRIVACIDAD ESTRICTA: Conductor NUNCA recibe DNI, fotos DNI ni domicilio.
+        // Solo Nombre, insignia Cliente Seguro y Selfie (únicamente si autoriza_selfie_chofer === true durante viaje activo).
+        const safePassenger = {
+            id: p.id || activeTrip.passengerId,
+            nombre: p.nombre_completo || [p.nombre, p.apellido].filter(Boolean).join(' ').trim() || 'Pasajero',
+            cliente_seguro: p.estado === 'cliente_seguro',
+            estado: p.estado === 'cliente_seguro' ? 'cliente_seguro' : 'pendiente_revision',
+            autoriza_selfie_chofer: p.autoriza_selfie_chofer === true,
+            selfie: p.autoriza_selfie_chofer === true ? (p.foto_selfie || null) : null
+        };
+
+        return res.json({
+            ok: true,
+            hasActiveTrip: true,
+            trip: {
+                id: activeTrip.id,
+                status: activeTrip.status,
+                origen: activeTrip.origen || '',
+                destino: activeTrip.destino || '',
+                createdAt: activeTrip.createdAt || null
+            },
+            passenger: safePassenger
+        });
+    } catch (e) {
+        console.error('❌ [PASSENGERS] Error en GET /api/driver/active-passenger:', e.message);
+        return res.status(500).json({ ok: false, error: e.message });
     }
 });
 

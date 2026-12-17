@@ -166,6 +166,7 @@ const Components = (() => {
                 { icon: '📈', label: 'nav_vehicle_costs', route: 'vehicle-costs', section: 'ops' },
                 { icon: '🚗', label: 'nav_vehicles', route: 'vehicles', section: 'ops' },
                 { icon: '📝', label: 'Candidatos', route: 'applicants', section: 'ops' },
+                { icon: '🪪', label: 'Pasajeros', route: 'passengers', section: 'ops' },
                 { icon: '⏱️', label: 'nav_shifts', route: 'shifts', section: 'ops' },
                 { icon: '🤝', label: 'nav_community', route: 'community', section: 'ops' },
                 { icon: '🔧', label: 'nav_maintenance', route: 'maintenance', section: 'mgmt' },
@@ -304,7 +305,9 @@ const Components = (() => {
             oil: 'nav_oil',
             gps: 'nav_gps',
             settings: 'nav_settings',
-            community: 'nav_community'
+            community: 'nav_community',
+            applicants: 'Candidatos',
+            passengers: 'Pasajeros'
         };
 
         return `
