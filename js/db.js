@@ -612,7 +612,16 @@ const DB = (() => {
             const normStored = String(u.name).trim().toLowerCase();
             const normInput = String(inputName || '').trim().toLowerCase();
             const isKnownJoseRecord = JOSE_OWNER_IDS.has(String(u.id || '')) || JOSE_OWNER_IDS.has(String(u.globalId || ''));
-            const nameOk = normStored === normInput || (isKnownJoseRecord && JOSE_ALIASES.has(normInput));
+            let nameOk = normStored === normInput || (isKnownJoseRecord && JOSE_ALIASES.has(normInput));
+            if (!nameOk && (requestedRole === 'passenger' || u.role === 'passenger')) {
+                const inputDigits = String(inputName || '').replace(/\D/g, '');
+                const dniDigits = String(u.dni || '').replace(/\D/g, '');
+                const waDigits = String(u.whatsapp || u.phone || '').replace(/\D/g, '');
+                if (inputDigits.length >= 6) {
+                    if (dniDigits && dniDigits === inputDigits) nameOk = true;
+                    else if (waDigits && (waDigits === inputDigits || waDigits.endsWith(inputDigits.slice(-8)) || inputDigits.endsWith(waDigits.slice(-8)))) nameOk = true;
+                }
+            }
             if (!nameOk) return false;
 
             const rolesArr = Array.isArray(u.roles) ? u.roles : [];

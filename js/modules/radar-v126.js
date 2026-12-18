@@ -217,7 +217,7 @@ const RadarModule = (() => {
 
     // ============ CREATE CAR MARKER ============
 
-    function _createCarIcon(heading, displayName, statusClass, carColor, speed, status, driverId) {
+    function _createCarIcon(heading, displayName, statusClass, carColor, speed, status, driverId, availability = null) {
         const rotation = heading || 0;
         const currentSpeed = speed || 0;
         
@@ -232,6 +232,12 @@ const RadarModule = (() => {
             speedText = 'SIN SEÑAL';
         } else if (status === 'gps_desactivado') {
             speedText = 'GPS APAGADO';
+        } else if (availability === 'disponible') {
+            speedText = `🟢 DISPONIBLE · ${currentSpeed.toFixed(0)} km/h`;
+        } else if (availability === 'en_viaje') {
+            speedText = `🔵 EN VIAJE · ${currentSpeed.toFixed(0)} km/h`;
+        } else if (availability === 'desconectado') {
+            speedText = '⚫ PAUSA';
         } else if (currentSpeed <= 0 || (statusClass && (statusClass.includes('status-stopped') || statusClass.includes('status-offline')))) {
             speedText = '0 km/h';
         }
@@ -620,7 +626,14 @@ const RadarModule = (() => {
         } else if (effectiveStatus === 'sin_senal') {
             carMode = 'offline';
         }
-        const statusClass = 'status-' + carMode;
+        const rawAvailability = data.availability || null;
+        let visualStatusClass = 'status-' + carMode;
+        if (effectiveStatus === 'active' && isFresh && hasActiveShift) {
+            if (rawAvailability === 'disponible') visualStatusClass = 'status-available';
+            else if (rawAvailability === 'en_viaje') visualStatusClass = 'status-on-trip';
+            else if (rawAvailability === 'desconectado') visualStatusClass = 'status-paused';
+        }
+        const statusClass = visualStatusClass;
         
         let shiftStatusText = shift ? (carMode === 'offline' ? `En turno (Sin señal ${timeAgo})` : (carMode === 'moving' ? 'En viaje' : 'Detenido')) : 'Sin turno activo';
         let statusLabelText = shiftStatusText;
@@ -778,7 +791,8 @@ const RadarModule = (() => {
 
         const carColor = vehicle ? (vehicle.color || 'gray') : 'gray';
         const latlng = [lat, lng];
-        const html = _createCarIcon(heading, displayName, statusClass, carColor, speed, effectiveStatus, driverId);
+        const markerAvailability = (effectiveStatus === 'active' && isFresh && hasActiveShift) ? (rawAvailability || 'disponible') : null;
+        const html = _createCarIcon(heading, displayName, statusClass, carColor, speed, effectiveStatus, driverId, markerAvailability);
 
         if (_markers[driverId]) {
             _markers[driverId].setPosition(latlng);

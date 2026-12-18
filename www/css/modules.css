@@ -4188,3 +4188,33 @@ body.veh-fs-open {
     border-radius: 0 !important;
     border: none !important;
 }
+
+/* Estados visuales de disponibilidad en mapa Admin */
+.radar-car-label.status-available {
+    border: 2px solid #10b981;
+    color: #6ee7b7;
+    background: rgba(6, 78, 59, 0.94);
+    box-shadow: 0 0 12px rgba(16, 185, 129, 0.5);
+}
+.radar-car-icon-wrapper.status-available {
+    background: radial-gradient(circle, rgba(16, 185, 129, 0.32) 0%, transparent 72%);
+}
+
+.radar-car-label.status-on-trip {
+    border: 2px solid #3b82f6;
+    color: #93c5fd;
+    background: rgba(30, 58, 138, 0.94);
+    box-shadow: 0 0 10px rgba(59, 130, 246, 0.45);
+}
+.radar-car-icon-wrapper.status-on-trip {
+    background: radial-gradient(circle, rgba(59, 130, 246, 0.25) 0%, transparent 72%);
+}
+
+.radar-car-label.status-paused {
+    border-color: #94a3b8;
+    color: #cbd5e1;
+    background: rgba(30, 41, 59, 0.92);
+}
+.radar-car-icon-wrapper.status-paused {
+    opacity: 0.72;
+}

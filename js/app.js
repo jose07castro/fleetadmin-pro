@@ -256,7 +256,7 @@ if (window.location.hostname === 'localhost' ||
    ============================================ */
 
 const App = (() => {
-    const LOCAL_APP_VERSION = '1.2.274';
+    const LOCAL_APP_VERSION = '1.2.275';
     window.APP_VERSION = LOCAL_APP_VERSION;
 
     let _lastResumeTime = 0; // Top-level App IIFE
@@ -1452,6 +1452,14 @@ const App = (() => {
                         Router.navigate(Router.getDefaultRoute());
                         // 6. Activar sincronización en tiempo real
                         startRealtimeSync();
+                        // 6.5 Listener en tiempo real de viajes despachados al conductor
+                        if (typeof Router !== 'undefined' && typeof Router.loadModule === 'function') {
+                            Router.loadModule('dispatch').then(() => {
+                                if (typeof DispatchModule !== 'undefined' && typeof DispatchModule.startDriverDispatchListener === 'function') {
+                                    DispatchModule.startDriverDispatchListener();
+                                }
+                            }).catch(() => {});
+                        }
                         // 7. Iniciar checker de notificaciones locales y registro FCM Push
                         if (typeof Notifications !== 'undefined') {
                             Notifications.init();
@@ -1740,6 +1748,12 @@ const App = (() => {
             // 2. Detener SOS listener si está activo
             if (typeof SOSModule !== 'undefined' && typeof SOSModule.stopListening === 'function') {
                 try { SOSModule.stopListening(); } catch (e) { /* ignorar */ }
+            }
+            if (typeof DispatchModule !== 'undefined' && typeof DispatchModule.stopDriverDispatchListener === 'function') {
+                try { DispatchModule.stopDriverDispatchListener(); } catch (e) {}
+            }
+            if (typeof PassengerRidesModule !== 'undefined' && typeof PassengerRidesModule.cleanup === 'function') {
+                try { PassengerRidesModule.cleanup(); } catch (e) {}
             }
 
             // 3. Detener notifications checker si está activo

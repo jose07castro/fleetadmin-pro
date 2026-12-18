@@ -895,7 +895,8 @@ const ShiftsModule = (() => {
                 </div>
             </div>
 
-            <!-- Pasajero Asignado (Solo viaje activo con autorización de selfie) -->
+            <!-- Estado de Disponibilidad y Pasajero Asignado -->
+            <div id="driverAvailabilitySlot">${typeof DispatchModule !== 'undefined' && typeof DispatchModule.renderAvailabilitySelector === 'function' ? DispatchModule.renderAvailabilitySelector() : ''}</div>
             <div id="driverAssignedPassengerBox"></div>
 
             <!-- Botón SOS de Emergencia (solo chofer en turno activo) -->
@@ -937,9 +938,15 @@ const ShiftsModule = (() => {
         setTimeout(() => startTimer(shift), 100);
         setTimeout(() => {
             if (typeof Router !== 'undefined' && typeof Router.loadModule === 'function') {
-                Router.loadModule('passengers').then(() => {
-                    if (typeof PassengersModule !== 'undefined' && typeof PassengersModule.hydrateDriverAssignedPassenger === 'function') {
-                        PassengersModule.hydrateDriverAssignedPassenger('driverAssignedPassengerBox');
+                Router.loadModule('dispatch').then(() => {
+                    if (typeof DispatchModule !== 'undefined') {
+                        const slot = document.getElementById('driverAvailabilitySlot');
+                        if (slot && typeof DispatchModule.renderAvailabilitySelector === 'function') {
+                            slot.innerHTML = DispatchModule.renderAvailabilitySelector();
+                        }
+                        if (typeof DispatchModule.hydrateDriverTripPanel === 'function') {
+                            DispatchModule.hydrateDriverTripPanel('driverAssignedPassengerBox');
+                        }
                     }
                 }).catch(() => {});
             }

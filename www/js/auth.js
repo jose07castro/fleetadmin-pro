@@ -542,11 +542,11 @@ const Auth = (() => {
         if (!role) return false;
 
         const permissions = {
-            owner: ['dashboard', 'vehicles', 'shifts', 'maintenance', 'oil', 'gps', 'settings', 'community', 'applicants', 'passengers', 'balances', 'vehicle-costs', 'invoicing', 'alcoholemia'],
-            titular: ['dashboard', 'vehicles', 'shifts', 'maintenance', 'oil', 'gps', 'settings', 'community', 'applicants', 'passengers', 'balances', 'vehicle-costs', 'invoicing', 'alcoholemia'],
+            owner: ['dashboard', 'vehicles', 'shifts', 'maintenance', 'oil', 'gps', 'settings', 'community', 'applicants', 'passengers', 'dispatch', 'tariff', 'balances', 'vehicle-costs', 'invoicing', 'alcoholemia'],
+            titular: ['dashboard', 'vehicles', 'shifts', 'maintenance', 'oil', 'gps', 'settings', 'community', 'applicants', 'passengers', 'dispatch', 'tariff', 'balances', 'vehicle-costs', 'invoicing', 'alcoholemia'],
             driver: ['shifts', 'oil', 'settings', 'community', 'gps', 'invoicing'],
             mechanic: ['maintenance', 'settings'],
-            passenger: ['gps', 'settings']
+            passenger: ['passenger-ride', 'passenger-trips', 'settings']
         };
 
         return permissions[role]?.includes(route) || false;

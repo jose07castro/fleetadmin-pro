@@ -20,6 +20,10 @@ const Router = (() => {
         community: 'js/modules/community.js',
         applicants: 'js/modules/applicants.js',
         passengers: 'js/modules/passengers.js',
+        'passenger-ride': 'js/modules/passenger-rides.js',
+        'passenger-trips': 'js/modules/passenger-rides.js',
+        dispatch: 'js/modules/dispatch.js',
+        tariff: 'js/modules/dispatch.js',
         balances: 'js/modules/balances.js',
         'vehicle-costs': 'js/modules/vehicle-costs.js',
         invoicing: 'js/modules/invoicing.js',
@@ -60,6 +64,18 @@ const Router = (() => {
         applicants: async () => { await _loadModuleScript(modulePaths.applicants); return ApplicantsModule.renderAdmin() },
         'passenger-register': async () => { await _loadModuleScript(modulePaths.passengers); return PassengersModule.renderRegister() },
         passengers: async () => { await _loadModuleScript(modulePaths.passengers); return PassengersModule.renderAdmin() },
+        dispatch: async () => { await _loadModuleScript(modulePaths.dispatch); return DispatchModule.renderDispatchAdmin() },
+        tariff: async () => { await _loadModuleScript(modulePaths.tariff); return DispatchModule.renderTariffAdmin() },
+        'passenger-ride': async () => {
+            await _loadModuleScript(modulePaths['passenger-ride']);
+            setTimeout(() => { if (typeof PassengerRidesModule !== 'undefined') PassengerRidesModule.loadRideRequest(); }, 40);
+            return PassengerRidesModule.renderRideRequest();
+        },
+        'passenger-trips': async () => {
+            await _loadModuleScript(modulePaths['passenger-trips']);
+            setTimeout(() => { if (typeof PassengerRidesModule !== 'undefined') PassengerRidesModule.loadHistory(); }, 40);
+            return PassengerRidesModule.renderHistory();
+        },
     };
 
     async function navigate(route) {
@@ -83,7 +99,7 @@ const Router = (() => {
                 owner: 'dashboard',
                 driver: 'shifts',
                 mechanic: 'maintenance',
-                passenger: 'gps'
+                passenger: 'passenger-ride'
             };
             route = defaultRoutes[Auth.getRole()] || 'login';
         }
@@ -126,6 +142,11 @@ const Router = (() => {
         if (currentRoute === 'vehicles' && route !== 'vehicles') {
             if (typeof VehiclesModule !== 'undefined' && typeof VehiclesModule.cleanup === 'function') {
                 VehiclesModule.cleanup();
+            }
+        }
+        if (currentRoute === 'passenger-ride' && route !== 'passenger-ride') {
+            if (typeof PassengerRidesModule !== 'undefined' && typeof PassengerRidesModule.cleanup === 'function') {
+                PassengerRidesModule.cleanup();
             }
         }
 
@@ -194,7 +215,7 @@ const Router = (() => {
             owner: 'dashboard',
             driver: 'shifts',
             mechanic: 'maintenance',
-            passenger: 'gps'
+            passenger: 'passenger-ride'
         };
         return defaults[role] || 'login';
     }

@@ -95,10 +95,10 @@ const LoginModule = (() => {
                         <form id="loginForm" onsubmit="event.preventDefault(); LoginModule.doLogin();" autocomplete="on">
 
                         <div class="form-group">
-                            <label class="form-label">${I18n.t('login_name')}</label>
+                            <label class="form-label" id="loginNameLabel">${selectedRole === 'passenger' ? 'Teléfono / DNI / Nombre' : I18n.t('login_name')}</label>
                             <input type="text" class="form-input" id="loginName"
                                 name="username"
-                                placeholder="${I18n.t('login_name_placeholder')}" autocomplete="username"
+                                placeholder="${selectedRole === 'passenger' ? 'Ej: 3415551234 o tu DNI' : I18n.t('login_name_placeholder')}" autocomplete="username"
                                 value="${_loadRemembered()?.name || (typeof UserOnboarding !== 'undefined' ? (UserOnboarding.getProfile()?.name || '') : '')}">
                         </div>
 
@@ -184,6 +184,11 @@ const LoginModule = (() => {
         } else if (role === 'passenger') {
             if (btnPassenger) btnPassenger.style.setProperty('display', 'flex', 'important');
         }
+
+        const nameLabel = document.getElementById('loginNameLabel');
+        const nameInput = document.getElementById('loginName');
+        if (nameLabel) nameLabel.textContent = role === 'passenger' ? 'Teléfono / DNI / Nombre' : I18n.t('login_name');
+        if (nameInput) nameInput.placeholder = role === 'passenger' ? 'Ej: 3415551234 o tu DNI' : I18n.t('login_name_placeholder');
     }
 
     async function doLogin() {

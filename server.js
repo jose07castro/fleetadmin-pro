@@ -3912,6 +3912,7 @@ app.post('/api/passengers/register-verify', async (req, res) => {
                     role: 'passenger',
                     fleetId: resolvedFleetId,
                     passengerId,
+                    dni: String(extracted.dni || '').trim(),
                     whatsapp: String(whatsapp).trim(),
                     createdAt: nowIso
                 });
@@ -3923,6 +3924,7 @@ app.post('/api/passengers/register-verify', async (req, res) => {
                     role: 'passenger',
                     globalId,
                     passengerId,
+                    dni: String(extracted.dni || '').trim(),
                     whatsapp: String(whatsapp).trim(),
                     estado_cliente: aiResult.estado,
                     autoriza_selfie_chofer: true,
@@ -4166,9 +4168,13 @@ app.post('/api/passenger-trips/:tripId/finish', async (req, res) => {
         if (!snap.exists()) {
             return res.status(404).json({ ok: false, error: 'Viaje no encontrado.' });
         }
+        const tripVal = snap.val() || {};
         const nowIso = new Date().toISOString();
-        await ref.update({ status: 'completed', endedAt: nowIso, updatedAt: nowIso });
-        return res.json({ ok: true, tripId, status: 'completed', endedAt: nowIso });
+        await ref.update({ status: 'finalizado', endedAt: nowIso, updatedAt: nowIso });
+        if (tripVal.driverId) {
+            await _setDriverAvailability(db, fleetId, tripVal.driverId, 'disponible').catch(() => {});
+        }
+        return res.json({ ok: true, tripId, status: 'finalizado', endedAt: nowIso });
     } catch (e) {
         console.error('❌ [PASSENGERS] Error en finish trip:', e.message);
         return res.status(500).json({ ok: false, error: e.message });
@@ -4195,11 +4201,11 @@ app.get('/api/driver/active-passenger', async (req, res) => {
 
         const tripsSnap = await db.ref(`fleets/${fleetId}/passenger_trips`).once('value');
         const tripsMap = tripsSnap.val() || {};
+        const ACTIVE_TRIP_STATES = new Set(['active', 'assigned', 'in_progress', 'pendiente_aceptacion', 'en_camino', 'llego_encuentro', 'en_viaje']);
         let activeTrip = null;
         for (const [tid, t] of Object.entries(tripsMap)) {
             if (!t || typeof t !== 'object') continue;
-            const isTripActive = (t.status === 'active' || t.status === 'assigned' || t.status === 'in_progress');
-            if (!isTripActive) continue;
+            if (!ACTIVE_TRIP_STATES.has(String(t.status || ''))) continue;
             if (driverAliasSet.has(String(t.driverId || ''))) {
                 activeTrip = { ...t, id: t.id || tid };
                 break;
@@ -4235,6 +4241,10 @@ app.get('/api/driver/active-passenger', async (req, res) => {
                 status: activeTrip.status,
                 origen: activeTrip.origen || '',
                 destino: activeTrip.destino || '',
+                distanceKm: activeTrip.distanceKm || 0,
+                precioEstimado: activeTrip.precioEstimado || 0,
+                paymentMethod: activeTrip.paymentMethod || 'efectivo',
+                offerExpiresAt: activeTrip.offerExpiresAt || null,
                 createdAt: activeTrip.createdAt || null
             },
             passenger: safePassenger
@@ -4244,6 +4254,1045 @@ app.get('/api/driver/active-passenger', async (req, res) => {
         return res.status(500).json({ ok: false, error: e.message });
     }
 });
+
+// ============================================
+// MÓDULO TARIFARIO, DISPONIBILIDAD DE CHOFER Y CENTRAL DE DESPACHO
+// ============================================
+const DEFAULT_TARIFF = {
+    bajada_bandera: 1500,
+    precio_km: 900,
+    tarifa_minima: 2000,
+    recargo_habilitado: false,
+    recargo_porcentaje: 20,
+    recargo_desde: '22:00',
+    recargo_hasta: '06:00',
+    recargo_fin_semana: true
+};
+
+function _haversineKm(lat1, lng1, lat2, lng2) {
+    const R = 6371;
+    const toRad = (d) => (d * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLng = toRad(lng2 - lng1);
+    const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function _isTimeInSurchargeWindow(tariff) {
+    if (!tariff || !tariff.recargo_habilitado) return false;
+    // Hora Argentina (UTC-3)
+    const nowUtc = new Date();
+    const arTime = new Date(nowUtc.getTime() - 3 * 3600 * 1000);
+    const day = arTime.getUTCDay(); // 0=Dom, 6=Sab
+    if (tariff.recargo_fin_semana && (day === 0 || day === 6)) {
+        return true;
+    }
+    const parseMins = (hhmm, fallback) => {
+        const parts = String(hhmm || fallback).split(':');
+        return ((parseInt(parts[0], 10) || 0) * 60) + (parseInt(parts[1], 10) || 0);
+    };
+    const curMins = arTime.getUTCHours() * 60 + arTime.getUTCMinutes();
+    const startMins = parseMins(tariff.recargo_desde, '22:00');
+    const endMins = parseMins(tariff.recargo_hasta, '06:00');
+    if (startMins <= endMins) {
+        return curMins >= startMins && curMins <= endMins;
+    }
+    return curMins >= startMins || curMins <= endMins;
+}
+
+function _computeTariffQuote(distanceKm, rawTariff) {
+    const tariff = { ...DEFAULT_TARIFF, ...(rawTariff || {}) };
+    const dist = Math.max(0, Number(distanceKm) || 0);
+    const bajada = Math.max(0, Number(tariff.bajada_bandera) || 0);
+    const precioKm = Math.max(0, Number(tariff.precio_km) || 0);
+    const minima = Math.max(0, Number(tariff.tarifa_minima) || 0);
+    const rawCalc = bajada + dist * precioKm;
+    const basePrice = Math.max(minima, Math.round(rawCalc));
+    const surchargeApplied = _isTimeInSurchargeWindow(tariff);
+    const pct = surchargeApplied ? Math.max(0, Number(tariff.recargo_porcentaje) || 0) : 0;
+    const surchargeAmount = Math.round(basePrice * (pct / 100));
+    const suggestedPrice = basePrice + surchargeAmount;
+    return {
+        distanceKm: Number(dist.toFixed(2)),
+        basePrice,
+        surchargeApplied,
+        surchargePercent: pct,
+        surchargeAmount,
+        suggestedPrice,
+        tariff
+    };
+}
+
+async function _setDriverAvailability(db, fleetId, driverId, availability, driverName = null) {
+    if (!db || !driverId) return;
+    const validStates = new Set(['disponible', 'en_viaje', 'desconectado']);
+    const cleanAvail = validStates.has(availability) ? availability : 'disponible';
+    const nowMs = Date.now();
+    const ctx = await _getCanonicalFleetContext(db).catch(() => null);
+    const aliasIds = (ctx && ctx.aliasToIds && ctx.aliasToIds[String(driverId)])
+        ? Array.from(ctx.aliasToIds[String(driverId)])
+        : [String(driverId)];
+
+    const updates = [
+        db.ref(`fleets/${fleetId}/driver_availability/${driverId}`).set({
+            driverId: String(driverId),
+            driverName: driverName || (ctx && ctx.idToName && ctx.idToName[driverId]) || 'Conductor',
+            availability: cleanAvail,
+            updatedAt: nowMs
+        })
+    ];
+    for (const cid of aliasIds) {
+        if (cid === String(driverId)) {
+            updates.push(db.ref(`driver_positions/${cid}`).update({
+                availability: cleanAvail,
+                availability_updated_at: nowMs
+            }).catch(() => {}));
+        } else {
+            updates.push(db.ref(`driver_positions/${cid}`).once('value').then((s) => {
+                if (s.exists()) {
+                    return db.ref(`driver_positions/${cid}`).update({
+                        availability: cleanAvail,
+                        availability_updated_at: nowMs
+                    });
+                }
+            }).catch(() => {}));
+        }
+    }
+    await Promise.all(updates);
+}
+
+// 1. Obtener / Guardar Tarifario
+app.get('/api/tariff', async (req, res) => {
+    try {
+        const db = WhatsappBot.getDb();
+        if (!db) return res.status(503).json({ ok: false, error: 'Base de datos no disponible.' });
+        const fleetId = await _resolveServerFleetId(req.query.fleetId);
+        const snap = await db.ref(`fleets/${fleetId}/settings/tariff`).once('value');
+        const tariff = { ...DEFAULT_TARIFF, ...(snap.val() || {}) };
+        return res.json({ ok: true, fleetId, tariff });
+    } catch (e) {
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+app.post('/api/tariff', async (req, res) => {
+    try {
+        const db = WhatsappBot.getDb();
+        if (!db) return res.status(503).json({ ok: false, error: 'Base de datos no disponible.' });
+        const body = req.body || {};
+        const fleetId = await _resolveServerFleetId(body.fleetId);
+        const isAdmin = await _isAuthorizedPassengerAdmin(db, fleetId, body.requesterId);
+        if (!isAdmin) {
+            return res.status(403).json({ ok: false, error: 'Solo el Administrador puede configurar el tarifario.' });
+        }
+
+        const tariff = {
+            bajada_bandera: Math.max(0, Number(body.bajada_bandera) || 0),
+            precio_km: Math.max(0, Number(body.precio_km) || 0),
+            tarifa_minima: Math.max(0, Number(body.tarifa_minima) || 0),
+            recargo_habilitado: Boolean(body.recargo_habilitado),
+            recargo_porcentaje: Math.max(0, Math.min(200, Number(body.recargo_porcentaje) || 0)),
+            recargo_desde: String(body.recargo_desde || '22:00').trim(),
+            recargo_hasta: String(body.recargo_hasta || '06:00').trim(),
+            recargo_fin_semana: Boolean(body.recargo_fin_semana),
+            updatedAt: new Date().toISOString(),
+            updatedBy: String(body.requesterId || '')
+        };
+
+        await db.ref(`fleets/${fleetId}/settings/tariff`).set(tariff);
+        return res.json({ ok: true, fleetId, tariff });
+    } catch (e) {
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+// 2. Estado de disponibilidad del conductor
+app.post('/api/driver/availability', async (req, res) => {
+    try {
+        const db = WhatsappBot.getDb();
+        if (!db) return res.status(503).json({ ok: false, error: 'Base de datos no disponible.' });
+        const { fleetId: rawFleetId, driverId, driverName, availability } = req.body || {};
+        if (!driverId) return res.status(400).json({ ok: false, error: 'driverId requerido.' });
+        const fleetId = await _resolveServerFleetId(rawFleetId);
+        await _setDriverAvailability(db, fleetId, driverId, availability, driverName);
+        return res.json({ ok: true, driverId, availability });
+    } catch (e) {
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+// 3. Cotización de viaje (geocodifica origen/destino con rosarioGeoAtlas + calcula km y precio según tarifario)
+app.post('/api/dispatch/quote', async (req, res) => {
+    try {
+        const db = WhatsappBot.getDb();
+        if (!db) return res.status(503).json({ ok: false, error: 'Base de datos no disponible.' });
+        const body = req.body || {};
+        const fleetId = await _resolveServerFleetId(body.fleetId);
+
+        let oLat = parseFloat(body.originLat);
+        let oLng = parseFloat(body.originLng);
+        let dLat = parseFloat(body.destLat);
+        let dLng = parseFloat(body.destLng);
+        let originGeo = null;
+        let destGeo = null;
+
+        if ((isNaN(oLat) || isNaN(oLng)) && body.originAddress) {
+            const cityO = rosarioGeoAtlas.detectCityFromText(body.originAddress, 'Rosario');
+            originGeo = await rosarioGeoAtlas.geocodeRosarioLocation(body.originAddress, cityO);
+            oLat = originGeo.lat;
+            oLng = originGeo.lng;
+        }
+        if ((isNaN(dLat) || isNaN(dLng)) && body.destAddress) {
+            const cityD = rosarioGeoAtlas.detectCityFromText(body.destAddress, 'Rosario');
+            destGeo = await rosarioGeoAtlas.geocodeRosarioLocation(body.destAddress, cityD);
+            dLat = destGeo.lat;
+            dLng = destGeo.lng;
+        }
+
+        let distanceKm = 0;
+        if (!isNaN(oLat) && !isNaN(oLng) && !isNaN(dLat) && !isNaN(dLng)) {
+            const straightKm = _haversineKm(oLat, oLng, dLat, dLng);
+            distanceKm = straightKm > 0.05 ? straightKm * 1.22 : straightKm; // Factor de traza urbana
+        }
+
+        const tariffSnap = await db.ref(`fleets/${fleetId}/settings/tariff`).once('value');
+        const quote = _computeTariffQuote(distanceKm, tariffSnap.val());
+
+        return res.json({
+            ok: true,
+            originGeo: originGeo || (!isNaN(oLat) ? { lat: oLat, lng: oLng } : null),
+            destGeo: destGeo || (!isNaN(dLat) ? { lat: dLat, lng: dLng } : null),
+            ...quote
+        });
+    } catch (e) {
+        console.error('❌ [DISPATCH-QUOTE] Error:', e.message);
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+// 4. Listar conductores con disponibilidad y cercanía al origen (SOLO Admin)
+app.get('/api/dispatch/drivers', async (req, res) => {
+    try {
+        const db = WhatsappBot.getDb();
+        if (!db) return res.status(503).json({ ok: false, error: 'Base de datos no disponible.' });
+        const fleetId = await _resolveServerFleetId(req.query.fleetId);
+        const isAdmin = await _isAuthorizedPassengerAdmin(db, fleetId, req.query.requesterId);
+        if (!isAdmin) return res.status(403).json({ ok: false, error: 'Solo Administrador.' });
+
+        const oLat = parseFloat(req.query.originLat);
+        const oLng = parseFloat(req.query.originLng);
+        const hasOrigin = !isNaN(oLat) && !isNaN(oLng);
+
+        const [posSnap, usersSnap, shiftsSnap, availSnap] = await Promise.all([
+            db.ref('driver_positions').once('value'),
+            db.ref(`fleets/${fleetId}/users`).once('value'),
+            db.ref(`fleets/${fleetId}/shifts`).orderByChild('status').equalTo('active').once('value'),
+            db.ref(`fleets/${fleetId}/driver_availability`).once('value')
+        ]);
+
+        const positions = posSnap.val() || {};
+        const usersMap = usersSnap.val() || {};
+        const shiftsMap = shiftsSnap.val() || {};
+        const availMap = availSnap.val() || {};
+
+        const activeShiftDriverIds = new Set();
+        for (const s of Object.values(shiftsMap)) {
+            if (s && s.status === 'active' && s.driverId) activeShiftDriverIds.add(String(s.driverId));
+        }
+
+        const drivers = [];
+        for (const [uid, u] of Object.entries(usersMap)) {
+            if (!u || typeof u !== 'object') continue;
+            const rolesArr = Array.isArray(u.roles) ? u.roles : [];
+            const isDriver = u.role === 'driver' || u.role === 'conductor' || u.esChofer === true || rolesArr.includes('chofer') || rolesArr.includes('driver');
+            if (!isDriver) continue;
+
+            const canonicalId = String(u.globalId || u.id || uid);
+            const pos = positions[canonicalId] || positions[uid] || (u.id && positions[u.id]) || null;
+            const availNode = availMap[canonicalId] || availMap[uid] || (u.id && availMap[u.id]) || null;
+            const inActiveShift = activeShiftDriverIds.has(canonicalId) || activeShiftDriverIds.has(uid) || activeShiftDriverIds.has(String(u.id || ''));
+
+            let availability = (pos && pos.availability) || (availNode && availNode.availability) || (inActiveShift ? 'disponible' : 'desconectado');
+            if (!inActiveShift && availability === 'disponible') {
+                availability = 'desconectado';
+            }
+
+            const lat = pos && !isNaN(parseFloat(pos.lat)) ? parseFloat(pos.lat) : null;
+            const lng = pos && !isNaN(parseFloat(pos.lng)) ? parseFloat(pos.lng) : null;
+            const distanceToOriginKm = (hasOrigin && lat !== null && lng !== null)
+                ? Number(_haversineKm(oLat, oLng, lat, lng).toFixed(2))
+                : null;
+
+            drivers.push({
+                id: canonicalId,
+                fleetUserId: String(u.id || uid),
+                name: u.name || 'Conductor',
+                availability,
+                inActiveShift,
+                lat,
+                lng,
+                distanceToOriginKm
+            });
+        }
+
+        const rankAvail = { disponible: 0, en_viaje: 1, desconectado: 2 };
+        drivers.sort((a, b) => {
+            const ra = rankAvail[a.availability] ?? 3;
+            const rb = rankAvail[b.availability] ?? 3;
+            if (ra !== rb) return ra - rb;
+            if (a.distanceToOriginKm !== null && b.distanceToOriginKm !== null) {
+                return a.distanceToOriginKm - b.distanceToOriginKm;
+            }
+            if (a.distanceToOriginKm !== null) return -1;
+            if (b.distanceToOriginKm !== null) return 1;
+            return String(a.name).localeCompare(String(b.name));
+        });
+
+        return res.json({ ok: true, drivers });
+    } catch (e) {
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+// 5. Listar viajes despachados en tiempo real (SOLO Admin)
+app.get('/api/dispatch/trips', async (req, res) => {
+    try {
+        const db = WhatsappBot.getDb();
+        if (!db) return res.status(503).json({ ok: false, error: 'Base de datos no disponible.' });
+        const fleetId = await _resolveServerFleetId(req.query.fleetId);
+        const isAdmin = await _isAuthorizedPassengerAdmin(db, fleetId, req.query.requesterId);
+        if (!isAdmin) return res.status(403).json({ ok: false, error: 'Solo Administrador.' });
+
+        const [tripsSnap, passSnap] = await Promise.all([
+            db.ref(`fleets/${fleetId}/passenger_trips`).limitToLast(80).once('value'),
+            db.ref(`fleets/${fleetId}/passengers`).once('value')
+        ]);
+        const tripsMap = tripsSnap.val() || {};
+        const passMap = passSnap.val() || {};
+
+        const trips = Object.entries(tripsMap).map(([tid, t]) => {
+            const p = (t && t.passengerId && passMap[t.passengerId]) ? passMap[t.passengerId] : null;
+            return {
+                ...t,
+                id: (t && t.id) || tid,
+                passengerName: t.passengerName || (p ? (p.nombre_completo || `${p.nombre || ''} ${p.apellido || ''}`.trim()) : 'Pasajero'),
+                passengerStatus: p ? p.estado : (t.passengerStatus || 'pendiente_revision')
+            };
+        }).sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+
+        return res.json({ ok: true, trips });
+    } catch (e) {
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+// 6. Despachar nuevo viaje a un conductor (SOLO Admin)
+app.post('/api/dispatch/trips', async (req, res) => {
+    try {
+        const db = WhatsappBot.getDb();
+        if (!db) return res.status(503).json({ ok: false, error: 'Base de datos no disponible.' });
+        const body = req.body || {};
+        const fleetId = await _resolveServerFleetId(body.fleetId);
+        const isAdmin = await _isAuthorizedPassengerAdmin(db, fleetId, body.requesterId);
+        if (!isAdmin) return res.status(403).json({ ok: false, error: 'Solo Administrador puede despachar viajes.' });
+
+        const { passengerId, driverId, driverName, origen, destino, originLat, originLng, destLat, destLng, distanceKm, precioEstimado, precioSugerido } = body;
+        if (!passengerId || !driverId || !origen || !destino) {
+            return res.status(400).json({ ok: false, error: 'Pasajero, conductor, origen y destino son obligatorios.' });
+        }
+
+        const pSnap = await db.ref(`fleets/${fleetId}/passengers/${passengerId}`).once('value');
+        const passenger = pSnap.val();
+        if (!passenger) return res.status(404).json({ ok: false, error: 'Pasajero no encontrado.' });
+        if (passenger.estado === 'bloqueado') return res.status(400).json({ ok: false, error: 'El pasajero está bloqueado.' });
+
+        const nowIso = new Date().toISOString();
+        const tripRef = db.ref(`fleets/${fleetId}/passenger_trips`).push();
+        const trip = {
+            id: tripRef.key,
+            fleetId,
+            passengerId: String(passengerId),
+            passengerName: passenger.nombre_completo || [passenger.nombre, passenger.apellido].filter(Boolean).join(' ').trim() || 'Pasajero',
+            passengerStatus: passenger.estado || 'pendiente_revision',
+            driverId: String(driverId),
+            driverName: String(driverName || 'Conductor'),
+            origen: String(origen).trim(),
+            destino: String(destino).trim(),
+            originLat: originLat !== undefined && originLat !== null ? Number(originLat) : null,
+            originLng: originLng !== undefined && originLng !== null ? Number(originLng) : null,
+            destLat: destLat !== undefined && destLat !== null ? Number(destLat) : null,
+            destLng: destLng !== undefined && destLng !== null ? Number(destLng) : null,
+            distanceKm: Number(distanceKm) || 0,
+            precioSugerido: Number(precioSugerido) || Number(precioEstimado) || 0,
+            precioEstimado: Number(precioEstimado) || 0,
+            status: 'pendiente_aceptacion',
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            dispatchedBy: String(body.requesterId || '')
+        };
+
+        await tripRef.set(trip);
+        return res.json({ ok: true, trip });
+    } catch (e) {
+        console.error('❌ [DISPATCH-CREATE] Error:', e.message);
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+// 7. Respuesta del Conductor al viaje despachado (Aceptar / Rechazar)
+app.post('/api/dispatch/trips/:tripId/respond', async (req, res) => {
+    try {
+        const db = WhatsappBot.getDb();
+        if (!db) return res.status(503).json({ ok: false, error: 'Base de datos no disponible.' });
+        const tripId = String(req.params.tripId || '').trim();
+        const { fleetId: rawFleetId, driverId, action, reason } = req.body || {};
+        const fleetId = await _resolveServerFleetId(rawFleetId);
+
+        const ref = db.ref(`fleets/${fleetId}/passenger_trips/${tripId}`);
+        const snap = await ref.once('value');
+        if (!snap.exists()) return res.status(404).json({ ok: false, error: 'Viaje no encontrado.' });
+        const trip = snap.val() || {};
+
+        const nowIso = new Date().toISOString();
+        if (action === 'accept') {
+            await ref.update({
+                status: 'en_camino',
+                acceptedAt: nowIso,
+                updatedAt: nowIso
+            });
+            await _setDriverAvailability(db, fleetId, driverId || trip.driverId, 'en_viaje', trip.driverName).catch(() => {});
+            return res.json({ ok: true, tripId, status: 'en_camino' });
+        }
+
+        if (action === 'reject') {
+            const rejectingDriverId = String(driverId || trip.driverId || '');
+            if (rejectingDriverId) {
+                await _setDriverAvailability(db, fleetId, rejectingDriverId, 'disponible', trip.driverName).catch(() => {});
+            }
+            if (trip.autoAssign && trip.status === 'pendiente_aceptacion') {
+                const cascade = await _advanceAutoAssignTrip(
+                    db,
+                    fleetId,
+                    tripId,
+                    trip,
+                    String(reason || 'Rechazado por el conductor').trim()
+                );
+                return res.json({ ok: true, tripId, reassigned: cascade.reassigned, status: cascade.status, nextDriverId: cascade.nextDriverId || null });
+            }
+            await ref.update({
+                status: 'cancelado',
+                rejectedAt: nowIso,
+                motivo_rechazo: String(reason || 'Rechazado por el conductor').trim(),
+                updatedAt: nowIso
+            });
+            return res.json({ ok: true, tripId, status: 'cancelado' });
+        }
+
+        return res.status(400).json({ ok: false, error: 'Acción inválida (use accept o reject).' });
+    } catch (e) {
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+// 8. Actualizar estado del viaje (En camino -> En viaje -> Finalizado / Cancelado)
+app.post('/api/dispatch/trips/:tripId/status', async (req, res) => {
+    try {
+        const db = WhatsappBot.getDb();
+        if (!db) return res.status(503).json({ ok: false, error: 'Base de datos no disponible.' });
+        const tripId = String(req.params.tripId || '').trim();
+        const { fleetId: rawFleetId, driverId, status } = req.body || {};
+        const fleetId = await _resolveServerFleetId(rawFleetId);
+        const allowed = new Set(['pendiente_aceptacion', 'en_camino', 'llego_encuentro', 'en_viaje', 'finalizado', 'cancelado']);
+        if (!allowed.has(status)) return res.status(400).json({ ok: false, error: 'Estado de viaje inválido.' });
+
+        const ref = db.ref(`fleets/${fleetId}/passenger_trips/${tripId}`);
+        const snap = await ref.once('value');
+        if (!snap.exists()) return res.status(404).json({ ok: false, error: 'Viaje no encontrado.' });
+        const trip = snap.val() || {};
+
+        const nowIso = new Date().toISOString();
+        const patch = { status, updatedAt: nowIso };
+        if (status === 'llego_encuentro') patch.arrivedAt = nowIso;
+        if (status === 'en_viaje') patch.startedAt = nowIso;
+        if (status === 'finalizado' || status === 'cancelado') patch.endedAt = nowIso;
+        await ref.update(patch);
+
+        const targetDriverId = driverId || trip.driverId;
+        if (targetDriverId) {
+            if (status === 'en_camino' || status === 'llego_encuentro' || status === 'en_viaje') {
+                await _setDriverAvailability(db, fleetId, targetDriverId, 'en_viaje', trip.driverName).catch(() => {});
+            } else if (status === 'finalizado' || status === 'cancelado') {
+                await _setDriverAvailability(db, fleetId, targetDriverId, 'disponible', trip.driverName).catch(() => {});
+            }
+        }
+
+        return res.json({ ok: true, tripId, status, ...patch });
+    } catch (e) {
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+// ============================================
+// MÓDULO PASAJERO AUTÓNOMO (PUNTO 3): SOLICITUD Y SEGUIMIENTO EN VIVO
+// ============================================
+async function _resolvePassengerRecord(db, fleetId, { passengerId, userId, whatsapp, dni }) {
+    const passSnap = await db.ref(`fleets/${fleetId}/passengers`).once('value');
+    const passMap = passSnap.val() || {};
+    if (passengerId && passMap[passengerId]) {
+        return { id: passengerId, ...passMap[passengerId] };
+    }
+    const cleanUid = userId ? String(userId).trim() : '';
+    const cleanPhone = whatsapp ? String(whatsapp).replace(/\D/g, '') : '';
+    const cleanDni = dni ? String(dni).replace(/\D/g, '') : '';
+
+    for (const [pid, p] of Object.entries(passMap)) {
+        if (!p || typeof p !== 'object') continue;
+        if (cleanUid && (String(p.globalId || '') === cleanUid || String(p.id || pid) === cleanUid)) {
+            return { id: p.id || pid, ...p };
+        }
+        if (cleanDni && String(p.dni || '').replace(/\D/g, '') === cleanDni) {
+            return { id: p.id || pid, ...p };
+        }
+        if (cleanPhone && cleanPhone.length >= 6 && String(p.whatsapp || '').replace(/\D/g, '').endsWith(cleanPhone.slice(-8))) {
+            return { id: p.id || pid, ...p };
+        }
+    }
+    return null;
+}
+
+async function _getRankedAvailableDrivers(db, fleetId, originLat, originLng, excludeSet = new Set()) {
+    const oLat = parseFloat(originLat);
+    const oLng = parseFloat(originLng);
+    const hasOrigin = !isNaN(oLat) && !isNaN(oLng);
+
+    const [posSnap, usersSnap, shiftsSnap, availSnap] = await Promise.all([
+        db.ref('driver_positions').once('value'),
+        db.ref(`fleets/${fleetId}/users`).once('value'),
+        db.ref(`fleets/${fleetId}/shifts`).orderByChild('status').equalTo('active').once('value'),
+        db.ref(`fleets/${fleetId}/driver_availability`).once('value')
+    ]);
+
+    const positions = posSnap.val() || {};
+    const usersMap = usersSnap.val() || {};
+    const shiftsMap = shiftsSnap.val() || {};
+    const availMap = availSnap.val() || {};
+
+    const activeShiftDriverIds = new Set();
+    const activeShiftByDriver = {};
+    for (const s of Object.values(shiftsMap)) {
+        if (s && s.status === 'active' && s.driverId) {
+            const did = String(s.driverId);
+            activeShiftDriverIds.add(did);
+            activeShiftByDriver[did] = s;
+        }
+    }
+
+    const candidates = [];
+    for (const [uid, u] of Object.entries(usersMap)) {
+        if (!u || typeof u !== 'object') continue;
+        const rolesArr = Array.isArray(u.roles) ? u.roles : [];
+        const isDriver = u.role === 'driver' || u.role === 'conductor' || u.esChofer === true || rolesArr.includes('chofer') || rolesArr.includes('driver');
+        if (!isDriver) continue;
+
+        const canonicalId = String(u.globalId || u.id || uid);
+        const aliases = [canonicalId, uid, u.id].filter(Boolean).map(String);
+        if (aliases.some(a => excludeSet.has(a))) continue;
+
+        const pos = positions[canonicalId] || positions[uid] || (u.id && positions[u.id]) || null;
+        const availNode = availMap[canonicalId] || availMap[uid] || (u.id && availMap[u.id]) || null;
+        const inActiveShift = aliases.some(a => activeShiftDriverIds.has(a));
+        if (!inActiveShift) continue;
+
+        const rawAvail = (pos && pos.availability) || (availNode && availNode.availability) || 'disponible';
+        if (rawAvail !== 'disponible') continue;
+
+        const lat = pos && !isNaN(parseFloat(pos.lat)) ? parseFloat(pos.lat) : null;
+        const lng = pos && !isNaN(parseFloat(pos.lng)) ? parseFloat(pos.lng) : null;
+        const distanceToOriginKm = (hasOrigin && lat !== null && lng !== null)
+            ? Number(_haversineKm(oLat, oLng, lat, lng).toFixed(2))
+            : null;
+
+        const shiftObj = activeShiftByDriver[canonicalId] || activeShiftByDriver[uid] || activeShiftByDriver[String(u.id || '')] || {};
+        candidates.push({
+            id: canonicalId,
+            fleetUserId: String(u.id || uid),
+            name: u.name || 'Conductor',
+            vehicleId: shiftObj.vehicleId || (pos && pos.vehicleId) || null,
+            lat,
+            lng,
+            distanceToOriginKm
+        });
+    }
+
+    candidates.sort((a, b) => {
+        if (a.distanceToOriginKm !== null && b.distanceToOriginKm !== null) {
+            return a.distanceToOriginKm - b.distanceToOriginKm;
+        }
+        if (a.distanceToOriginKm !== null) return -1;
+        if (b.distanceToOriginKm !== null) return 1;
+        return String(a.name).localeCompare(String(b.name));
+    });
+    return candidates;
+}
+
+const _cascadeInFlight = new Set();
+async function _advanceAutoAssignTrip(db, fleetId, tripId, tripVal, reasonText = 'Sin respuesta del conductor') {
+    const lockKey = `${fleetId}:${tripId}`;
+    if (_cascadeInFlight.has(lockKey)) {
+        return { reassigned: false, status: tripVal.status };
+    }
+    _cascadeInFlight.add(lockKey);
+    try {
+        const ref = db.ref(`fleets/${fleetId}/passenger_trips/${tripId}`);
+        const freshSnap = await ref.once('value');
+        const trip = freshSnap.exists() ? (freshSnap.val() || {}) : tripVal;
+        if (!trip || trip.status !== 'pendiente_aceptacion') {
+            return { reassigned: false, status: trip ? trip.status : 'cancelado' };
+        }
+
+        const tried = new Set(Array.isArray(trip.rejectedDriverIds) ? trip.rejectedDriverIds.map(String) : []);
+        if (trip.driverId) tried.add(String(trip.driverId));
+
+        const availDrivers = await _getRankedAvailableDrivers(db, fleetId, trip.originLat, trip.originLng, tried);
+        const nowIso = new Date().toISOString();
+
+        if (availDrivers.length > 0) {
+            const next = availDrivers[0];
+            await ref.update({
+                driverId: next.id,
+                driverName: next.name,
+                driverVehicleId: next.vehicleId || null,
+                rejectedDriverIds: Array.from(tried),
+                candidateIndex: tried.size,
+                offerExpiresAt: Date.now() + 30000,
+                lastReassignReason: reasonText,
+                updatedAt: nowIso
+            });
+            console.log(`🔄 [AUTO-DISPATCH] Viaje ${tripId} reasignado automáticamente a ${next.name} (${next.id}) — Motivo: ${reasonText}`);
+            return { reassigned: true, status: 'pendiente_aceptacion', nextDriverId: next.id, nextDriverName: next.name };
+        }
+
+        await ref.update({
+            status: 'cancelado',
+            noDriversRemaining: true,
+            rejectedDriverIds: Array.from(tried),
+            motivo_rechazo: 'En este momento todos nuestros vehículos están ocupados o no pudieron tomar el viaje.',
+            endedAt: nowIso,
+            updatedAt: nowIso
+        });
+        console.log(`⚠️ [AUTO-DISPATCH] Viaje ${tripId} cancelado: sin más conductores disponibles.`);
+        return { reassigned: false, status: 'cancelado' };
+    } finally {
+        _cascadeInFlight.delete(lockKey);
+    }
+}
+
+// 1. Sugerencias / Autocompletado de direcciones (gratuito vía Nominatim + rosarioGeoAtlas)
+app.get('/api/address-suggest', async (req, res) => {
+    try {
+        const q = String(req.query.q || '').trim();
+        if (q.length < 3) return res.json({ ok: true, suggestions: [] });
+
+        const axios = require('axios');
+        const suggestions = [];
+        const seen = new Set();
+
+        // Intentar Nominatim acotado a Rosario / Gran Rosario / Santa Fe
+        try {
+            const nomUrl = 'https://nominatim.openstreetmap.org/search';
+            const nomRes = await axios.get(nomUrl, {
+                params: {
+                    q: /rosario|funes|galvez|gálvez|baigorria|perez|pérez|lorenzo/i.test(q) ? q : `${q}, Rosario, Santa Fe, Argentina`,
+                    format: 'jsonv2',
+                    addressdetails: 1,
+                    limit: 5,
+                    countrycodes: 'ar'
+                },
+                headers: { 'User-Agent': 'FleetAdminPro/1.2 (dispatch@fleetadmin.local)' },
+                timeout: 2800
+            });
+            const items = Array.isArray(nomRes.data) ? nomRes.data : [];
+            for (const item of items) {
+                const addr = item.address || {};
+                const road = addr.road || addr.pedestrian || addr.suburb || item.name || '';
+                const house = addr.house_number ? ` ${addr.house_number}` : '';
+                const city = addr.city || addr.town || addr.village || 'Rosario';
+                const label = road ? `${road}${house}, ${city}` : String(item.display_name || '').split(',').slice(0, 3).join(',');
+                const key = label.toLowerCase().trim();
+                if (!key || seen.has(key)) continue;
+                seen.add(key);
+                suggestions.push({
+                    label: label.trim(),
+                    lat: Number(item.lat),
+                    lng: Number(item.lon)
+                });
+            }
+        } catch (_) {}
+
+        // Respaldo rápido con rosarioGeoAtlas si Nominatim no devolvió resultados
+        if (suggestions.length === 0) {
+            try {
+                const city = rosarioGeoAtlas.detectCityFromText(q, 'Rosario');
+                const geo = await rosarioGeoAtlas.geocodeRosarioLocation(q, city);
+                if (geo && !geo.isFallbackCentroid && !isNaN(Number(geo.lat)) && !isNaN(Number(geo.lng))) {
+                    suggestions.push({
+                        label: geo.formattedAddress || geo.normalizedAddress || `${q}, ${city}`,
+                        lat: Number(geo.lat),
+                        lng: Number(geo.lng)
+                    });
+                }
+            } catch (_) {}
+        }
+
+        return res.json({ ok: true, suggestions });
+    } catch (e) {
+        return res.json({ ok: true, suggestions: [] });
+    }
+});
+
+// 2. Perfil y estado de verificación propio del Pasajero (NUNCA expone otros pasajeros)
+app.get('/api/passenger/profile', async (req, res) => {
+    try {
+        const db = WhatsappBot.getDb();
+        if (!db) return res.status(503).json({ ok: false, error: 'Base de datos no disponible.' });
+        const fleetId = await _resolveServerFleetId(req.query.fleetId);
+        const passenger = await _resolvePassengerRecord(db, fleetId, {
+            passengerId: req.query.passengerId,
+            userId: req.query.userId,
+            whatsapp: req.query.whatsapp,
+            dni: req.query.dni
+        });
+
+        if (!passenger) {
+            return res.status(404).json({ ok: false, error: 'Ficha de pasajero no encontrada.' });
+        }
+
+        return res.json({
+            ok: true,
+            passenger: {
+                id: passenger.id,
+                nombre: passenger.nombre_completo || [passenger.nombre, passenger.apellido].filter(Boolean).join(' ').trim() || 'Pasajero',
+                estado: passenger.estado || 'pendiente_revision',
+                motivo_revision: passenger.motivo_revision || '',
+                whatsapp: passenger.whatsapp || '',
+                autoriza_selfie_chofer: passenger.autoriza_selfie_chofer === true
+            }
+        });
+    } catch (e) {
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+// 3. Pasajero solicita un viaje autónomamente (Solo Cliente Seguro ✅ + Autoasignación 30s)
+app.post('/api/passenger/trips/request', async (req, res) => {
+    try {
+        const db = WhatsappBot.getDb();
+        if (!db) return res.status(503).json({ ok: false, error: 'Base de datos no disponible.' });
+        const body = req.body || {};
+        const fleetId = await _resolveServerFleetId(body.fleetId);
+
+        const passenger = await _resolvePassengerRecord(db, fleetId, {
+            passengerId: body.passengerId,
+            userId: body.userId,
+            whatsapp: body.whatsapp,
+            dni: body.dni
+        });
+        if (!passenger) {
+            return res.status(404).json({ ok: false, error: 'Tu ficha de pasajero no fue encontrada. Registrate primero.' });
+        }
+        if (passenger.estado === 'bloqueado') {
+            return res.status(403).json({ ok: false, blocked: true, error: 'Tu cuenta está bloqueada y no podés solicitar vehículos.' });
+        }
+        if (passenger.estado !== 'cliente_seguro') {
+            return res.status(403).json({
+                ok: false,
+                pendingReview: true,
+                motivo: passenger.motivo_revision || '',
+                error: 'Tu cuenta está en verificación y todavía no podés pedir autos. Te avisaremos apenas sea aprobada como Cliente Seguro.'
+            });
+        }
+
+        const origen = String(body.origen || '').trim();
+        const destino = String(body.destino || '').trim();
+        if (!origen || !destino) {
+            return res.status(400).json({ ok: false, error: 'Indicá el punto de origen y el destino.' });
+        }
+
+        let oLat = parseFloat(body.originLat);
+        let oLng = parseFloat(body.originLng);
+        let dLat = parseFloat(body.destLat);
+        let dLng = parseFloat(body.destLng);
+
+        if (isNaN(oLat) || isNaN(oLng)) {
+            const gO = await rosarioGeoAtlas.geocodeRosarioLocation(origen, rosarioGeoAtlas.detectCityFromText(origen, 'Rosario'));
+            if (gO && !isNaN(Number(gO.lat))) { oLat = Number(gO.lat); oLng = Number(gO.lng); }
+        }
+        if (isNaN(dLat) || isNaN(dLng)) {
+            const gD = await rosarioGeoAtlas.geocodeRosarioLocation(destino, rosarioGeoAtlas.detectCityFromText(destino, 'Rosario'));
+            if (gD && !isNaN(Number(gD.lat))) { dLat = Number(gD.lat); dLng = Number(gD.lng); }
+        }
+
+        if (isNaN(oLat) || isNaN(oLng) || isNaN(dLat) || isNaN(dLng)) {
+            return res.status(400).json({ ok: false, error: 'No pudimos ubicar correctamente el origen o el destino en el mapa.' });
+        }
+
+        const straightKm = _haversineKm(oLat, oLng, dLat, dLng);
+        const distanceKm = straightKm > 0.05 ? straightKm * 1.22 : straightKm;
+        const tariffSnap = await db.ref(`fleets/${fleetId}/settings/tariff`).once('value');
+        const quote = _computeTariffQuote(distanceKm, tariffSnap.val());
+
+        // Evitar duplicar pedido abierto del mismo pasajero
+        const existingSnap = await db.ref(`fleets/${fleetId}/passenger_trips`).limitToLast(40).once('value');
+        const existingMap = existingSnap.val() || {};
+        const OPEN_SET = new Set(['pendiente_aceptacion', 'en_camino', 'llego_encuentro', 'en_viaje', 'active', 'assigned', 'in_progress']);
+        for (const [tid, t] of Object.entries(existingMap)) {
+            if (t && String(t.passengerId || '') === String(passenger.id) && OPEN_SET.has(String(t.status || ''))) {
+                return res.status(409).json({ ok: false, tripId: t.id || tid, error: 'Ya tenés un viaje activo o en curso.' });
+            }
+        }
+
+        const rankedDrivers = await _getRankedAvailableDrivers(db, fleetId, oLat, oLng);
+        if (rankedDrivers.length === 0) {
+            return res.json({
+                ok: false,
+                noDrivers: true,
+                message: 'En este momento todos nuestros vehículos están ocupados, intentá nuevamente en unos minutos'
+            });
+        }
+
+        const firstDriver = rankedDrivers[0];
+        const paymentMethod = body.paymentMethod === 'transferencia_mp' ? 'transferencia_mp' : 'efectivo';
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const tripRef = db.ref(`fleets/${fleetId}/passenger_trips`).push();
+        const estimatedMinutes = Math.max(3, Math.round((quote.distanceKm / 26) * 60));
+
+        const trip = {
+            id: tripRef.key,
+            fleetId,
+            source: 'passenger_self_request',
+            autoAssign: true,
+            passengerId: String(passenger.id),
+            passengerName: passenger.nombre_completo || [passenger.nombre, passenger.apellido].filter(Boolean).join(' ').trim() || 'Pasajero',
+            passengerStatus: 'cliente_seguro',
+            driverId: firstDriver.id,
+            driverName: firstDriver.name,
+            driverVehicleId: firstDriver.vehicleId || null,
+            candidateQueue: rankedDrivers.map(d => ({ id: d.id, name: d.name, distanceKm: d.distanceToOriginKm })),
+            candidateIndex: 0,
+            rejectedDriverIds: [],
+            offerExpiresAt: nowMs + 30000,
+            origen,
+            destino,
+            originLat: oLat,
+            originLng: oLng,
+            destLat: dLat,
+            destLng: dLng,
+            distanceKm: quote.distanceKm,
+            estimatedMinutes,
+            precioSugerido: quote.suggestedPrice,
+            precioEstimado: quote.suggestedPrice,
+            paymentMethod,
+            status: 'pendiente_aceptacion',
+            createdAt: nowIso,
+            updatedAt: nowIso
+        };
+
+        await tripRef.set(trip);
+        console.log(`🙋 [PASSENGER-RIDE] Nuevo pedido ${trip.id} de ${trip.passengerName} -> Chofer inicial: ${firstDriver.name}`);
+        return res.json({ ok: true, trip });
+    } catch (e) {
+        console.error('❌ [PASSENGER-RIDE-REQUEST] Error:', e.message);
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+// 4. Seguimiento en vivo del viaje actual para el Pasajero (dispara cascada 30s si expiró)
+app.get('/api/passenger/trips/active', async (req, res) => {
+    try {
+        const db = WhatsappBot.getDb();
+        if (!db) return res.status(503).json({ ok: false, error: 'Base de datos no disponible.' });
+        const fleetId = await _resolveServerFleetId(req.query.fleetId);
+
+        const passenger = await _resolvePassengerRecord(db, fleetId, {
+            passengerId: req.query.passengerId,
+            userId: req.query.userId,
+            whatsapp: req.query.whatsapp,
+            dni: req.query.dni
+        });
+        if (!passenger) {
+            return res.status(404).json({ ok: false, error: 'Pasajero no encontrado.' });
+        }
+
+        const tripsSnap = await db.ref(`fleets/${fleetId}/passenger_trips`).limitToLast(60).once('value');
+        const tripsMap = tripsSnap.val() || {};
+        const OPEN_SET = new Set(['pendiente_aceptacion', 'en_camino', 'llego_encuentro', 'en_viaje', 'active', 'assigned', 'in_progress']);
+
+        let currentTrip = null;
+        for (const [tid, t] of Object.entries(tripsMap)) {
+            if (!t || typeof t !== 'object') continue;
+            if (String(t.passengerId || '') !== String(passenger.id)) continue;
+            if (OPEN_SET.has(String(t.status || ''))) {
+                currentTrip = { ...t, id: t.id || tid };
+                break;
+            }
+        }
+
+        // Disparar cascada inmediata si el chofer actual superó los 30 segundos sin responder
+        if (currentTrip && currentTrip.status === 'pendiente_aceptacion' && currentTrip.autoAssign && currentTrip.offerExpiresAt && Date.now() >= Number(currentTrip.offerExpiresAt)) {
+            await _advanceAutoAssignTrip(db, fleetId, currentTrip.id, currentTrip, 'Sin respuesta en 30 segundos');
+            const refreshedSnap = await db.ref(`fleets/${fleetId}/passenger_trips/${currentTrip.id}`).once('value');
+            currentTrip = refreshedSnap.exists() ? { ...refreshedSnap.val(), id: currentTrip.id } : null;
+        }
+
+        if (!currentTrip || currentTrip.status === 'cancelado') {
+            return res.json({
+                ok: true,
+                passengerStatus: passenger.estado || 'pendiente_revision',
+                hasActiveTrip: false,
+                trip: currentTrip || null,
+                driver: null
+            });
+        }
+
+        let driverInfo = null;
+        const ACCEPTED_STATES = new Set(['en_camino', 'llego_encuentro', 'en_viaje', 'active', 'assigned', 'in_progress']);
+        if (ACCEPTED_STATES.has(currentTrip.status) && currentTrip.driverId) {
+            const dId = String(currentTrip.driverId);
+            const [posSnap, usersSnap, vehiclesSnap, fleetSetSnap] = await Promise.all([
+                db.ref('driver_positions').once('value'),
+                db.ref(`fleets/${fleetId}/users`).once('value'),
+                db.ref(`fleets/${fleetId}/vehicles`).once('value'),
+                db.ref(`fleets/${fleetId}/settings/whatsapp`).once('value')
+            ]);
+            const posMap = posSnap.val() || {};
+            const usersMap = usersSnap.val() || {};
+            const vehiclesMap = vehiclesSnap.val() || {};
+            const centralWa = (fleetSetSnap.val() && (fleetSetSnap.val().adminPhone || fleetSetSnap.val().phone)) || '';
+
+            let driverUser = null;
+            for (const [uid, u] of Object.entries(usersMap)) {
+                if (u && (String(u.globalId || '') === dId || String(u.id || uid) === dId || uid === dId)) {
+                    driverUser = u;
+                    break;
+                }
+            }
+            const pos = posMap[dId] || (driverUser && (posMap[driverUser.id] || posMap[driverUser.globalId])) || null;
+            const vehId = currentTrip.driverVehicleId || (pos && pos.vehicleId) || null;
+            const veh = (vehId && vehiclesMap[vehId]) ? vehiclesMap[vehId] : null;
+
+            const vehicleModel = [veh && veh.brand, (veh && (veh.model || veh.name)) || (pos && (pos.vehicleModel || pos.vehicleName))].filter(Boolean).join(' ').trim() || 'Vehículo asignado';
+            const vehicleColor = (veh && veh.color) || (pos && (pos.vehicleColor || pos.carColor)) || 'No especificado';
+            const vehiclePlate = (veh && veh.plate) || (pos && (pos.vehiclePlate || pos.plate)) || '-';
+
+            driverInfo = {
+                id: dId,
+                name: (driverUser && driverUser.name) || currentTrip.driverName || 'Conductor',
+                whatsapp: (driverUser && (driverUser.whatsapp || driverUser.phone)) || centralWa || '',
+                centralWhatsapp: centralWa || '',
+                vehicleModel,
+                vehicleColor,
+                vehiclePlate,
+                lat: pos && !isNaN(parseFloat(pos.lat)) ? parseFloat(pos.lat) : null,
+                lng: pos && !isNaN(parseFloat(pos.lng)) ? parseFloat(pos.lng) : null,
+                heading: pos && !isNaN(parseFloat(pos.heading)) ? parseFloat(pos.heading) : 0,
+                speed: pos && !isNaN(parseFloat(pos.speed)) ? parseFloat(pos.speed) : 0
+            };
+        }
+
+        return res.json({
+            ok: true,
+            passengerStatus: passenger.estado || 'pendiente_revision',
+            hasActiveTrip: true,
+            trip: currentTrip,
+            driver: driverInfo
+        });
+    } catch (e) {
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+// 5. Cancelar viaje desde la app del Pasajero
+app.post('/api/passenger/trips/:tripId/cancel', async (req, res) => {
+    try {
+        const db = WhatsappBot.getDb();
+        if (!db) return res.status(503).json({ ok: false, error: 'Base de datos no disponible.' });
+        const tripId = String(req.params.tripId || '').trim();
+        const body = req.body || {};
+        const fleetId = await _resolveServerFleetId(body.fleetId);
+
+        const ref = db.ref(`fleets/${fleetId}/passenger_trips/${tripId}`);
+        const snap = await ref.once('value');
+        if (!snap.exists()) return res.status(404).json({ ok: false, error: 'Viaje no encontrado.' });
+        const trip = snap.val() || {};
+
+        if (trip.status === 'finalizado') {
+            return res.status(400).json({ ok: false, error: 'El viaje ya finalizó.' });
+        }
+
+        const nowIso = new Date().toISOString();
+        await ref.update({
+            status: 'cancelado',
+            cancelledBy: 'passenger',
+            motivo_rechazo: 'Cancelado por el pasajero',
+            endedAt: nowIso,
+            updatedAt: nowIso
+        });
+
+        if (trip.driverId) {
+            await _setDriverAvailability(db, fleetId, trip.driverId, 'disponible', trip.driverName).catch(() => {});
+        }
+        return res.json({ ok: true, tripId, status: 'cancelado' });
+    } catch (e) {
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+// 6. Historial "Mis Viajes" para el Pasajero
+app.get('/api/passenger/trips/history', async (req, res) => {
+    try {
+        const db = WhatsappBot.getDb();
+        if (!db) return res.status(503).json({ ok: false, error: 'Base de datos no disponible.' });
+        const fleetId = await _resolveServerFleetId(req.query.fleetId);
+        const passenger = await _resolvePassengerRecord(db, fleetId, {
+            passengerId: req.query.passengerId,
+            userId: req.query.userId,
+            whatsapp: req.query.whatsapp,
+            dni: req.query.dni
+        });
+        if (!passenger) return res.status(404).json({ ok: false, error: 'Pasajero no encontrado.' });
+
+        const snap = await db.ref(`fleets/${fleetId}/passenger_trips`).limitToLast(100).once('value');
+        const map = snap.val() || {};
+        const trips = Object.entries(map)
+            .map(([tid, t]) => (t ? { ...t, id: t.id || tid } : null))
+            .filter(t => t && String(t.passengerId || '') === String(passenger.id))
+            .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+
+        return res.json({ ok: true, trips });
+    } catch (e) {
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+// Vigilante automático cada 5s para reasignar pedidos sin respuesta en 30s
+setInterval(async () => {
+    try {
+        const db = WhatsappBot.getDb();
+        if (!db) return;
+        const fleetId = await _resolveServerFleetId();
+        if (!fleetId) return;
+        const snap = await db.ref(`fleets/${fleetId}/passenger_trips`).limitToLast(30).once('value');
+        const tripsMap = snap.val() || {};
+        const nowMs = Date.now();
+        for (const [tid, t] of Object.entries(tripsMap)) {
+            if (!t || typeof t !== 'object') continue;
+            if (t.status === 'pendiente_aceptacion' && t.autoAssign && t.offerExpiresAt && nowMs >= Number(t.offerExpiresAt)) {
+                await _advanceAutoAssignTrip(db, fleetId, t.id || tid, t, 'Sin respuesta en 30 segundos');
+            }
+        }
+    } catch (_) {}
+}, 5000);
 
 
 // ============================================

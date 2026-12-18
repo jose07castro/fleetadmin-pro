@@ -167,6 +167,8 @@ const Components = (() => {
                 { icon: '🚗', label: 'nav_vehicles', route: 'vehicles', section: 'ops' },
                 { icon: '📝', label: 'Candidatos', route: 'applicants', section: 'ops' },
                 { icon: '🪪', label: 'Pasajeros', route: 'passengers', section: 'ops' },
+                { icon: '🚕', label: 'Despacho de Viajes', route: 'dispatch', section: 'ops' },
+                { icon: '💵', label: 'Tarifario', route: 'tariff', section: 'ops' },
                 { icon: '⏱️', label: 'nav_shifts', route: 'shifts', section: 'ops' },
                 { icon: '🤝', label: 'nav_community', route: 'community', section: 'ops' },
                 { icon: '🔧', label: 'nav_maintenance', route: 'maintenance', section: 'mgmt' },
@@ -187,7 +189,8 @@ const Components = (() => {
                 { icon: '🪪', label: 'app_apply_btn', route: 'apply', section: 'ops' }
             ],
             passenger: [
-                { icon: '🗺️', label: 'nav_gps', route: 'gps', section: 'ops' },
+                { icon: '🚕', label: 'Pedir Viaje', route: 'passenger-ride', section: 'ops' },
+                { icon: '📋', label: 'Mis Viajes', route: 'passenger-trips', section: 'ops' },
                 { icon: '⚙️', label: 'nav_settings', route: 'settings', section: 'mgmt' }
             ]
         };
@@ -223,7 +226,8 @@ const Components = (() => {
                 { icon: '🚪', label: 'Salir', route: '__logout__' }
             ],
             passenger: [
-                { icon: '🗺️', label: 'Mapa', route: 'gps' },
+                { icon: '🚕', label: 'Pedir Viaje', route: 'passenger-ride' },
+                { icon: '📋', label: 'Mis Viajes', route: 'passenger-trips' },
                 { icon: '⚙️', label: 'Ajustes', route: 'settings' },
                 { icon: '🚪', label: 'Salir', route: '__logout__' }
             ]
@@ -307,7 +311,11 @@ const Components = (() => {
             settings: 'nav_settings',
             community: 'nav_community',
             applicants: 'Candidatos',
-            passengers: 'Pasajeros'
+            passengers: 'Pasajeros',
+            'passenger-ride': 'Pedir Viaje',
+            'passenger-trips': 'Mis Viajes',
+            dispatch: 'Central de Despacho',
+            tariff: 'Tarifario'
         };
 
         return `
