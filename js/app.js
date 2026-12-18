@@ -256,7 +256,7 @@ if (window.location.hostname === 'localhost' ||
    ============================================ */
 
 const App = (() => {
-    const LOCAL_APP_VERSION = '1.2.275';
+    const LOCAL_APP_VERSION = '1.2.276';
     window.APP_VERSION = LOCAL_APP_VERSION;
 
     let _lastResumeTime = 0; // Top-level App IIFE
@@ -890,20 +890,104 @@ const App = (() => {
         }
     }
 
+    let _shiftRouteRecorderInterval = null;
+    let _lastRecordedRouteBucket = 0;
+
+    async function recordActiveShiftRoutePoint() {
+        if (!isDriverShiftLocked()) return;
+        if (typeof firebaseDB === 'undefined' || typeof Auth === 'undefined') return;
+        const userId = Auth.getUserId();
+        const fleetId = Auth.getFleetId ? String(Auth.getFleetId() || '').replace(/^fleets\//, '') : '';
+        const shiftId = localStorage.getItem('active_shift_id');
+        if (!userId || !fleetId || !shiftId) return;
+
+        // Si Android nativo está activo y sano, el backend ya graba sus puntos desde driver_positions sin duplicar
+        const isNative = typeof AndroidServices !== 'undefined' && AndroidServices.isNativeAndroid();
+        const isNativeGpsAlive = typeof AndroidServices !== 'undefined' && typeof AndroidServices.isNativeGPSAlive === 'function' && AndroidServices.isNativeGPSAlive();
+        if (isNative && isNativeGpsAlive) return;
+
+        let lat = null, lng = null, speedKmh = 0;
+        const now = Date.now();
+        const cachedPos = window._cachedGpsPosition;
+        if (cachedPos && cachedPos.lat && cachedPos.lng && (now - (cachedPos.time || 0)) < 10000) {
+            lat = Number(cachedPos.lat);
+            lng = Number(cachedPos.lng);
+            speedKmh = Math.max(0, Number(cachedPos.speed) || 0);
+        } else if (typeof navigator !== 'undefined' && navigator.geolocation) {
+            try {
+                const coords = await new Promise((resolve, reject) => {
+                    navigator.geolocation.getCurrentPosition(
+                        (p) => resolve(p.coords),
+                        (err) => reject(err),
+                        { enableHighAccuracy: true, timeout: 6000, maximumAge: 3000 }
+                    );
+                });
+                if (coords && coords.latitude && coords.longitude) {
+                    lat = Number(coords.latitude);
+                    lng = Number(coords.longitude);
+                    speedKmh = (typeof coords.speed === 'number' && !isNaN(coords.speed) && coords.speed >= 0)
+                        ? Number((coords.speed * 3.6).toFixed(1))
+                        : 0;
+                    window._cachedGpsPosition = {
+                        lat, lng, speed: speedKmh,
+                        heading: (typeof coords.heading === 'number' && !isNaN(coords.heading)) ? coords.heading : 0,
+                        accuracy: coords.accuracy,
+                        time: Date.now()
+                    };
+                }
+            } catch (_) {}
+        }
+
+        if (!lat || !lng || (Math.abs(lat) < 0.01 && Math.abs(lng) < 0.01)) return;
+        const ts = Date.now();
+        const bucketMs = Math.floor(ts / 12000) * 12000;
+        if (_lastRecordedRouteBucket === bucketMs) return;
+        _lastRecordedRouteBucket = bucketMs;
+
+        try {
+            await firebaseDB.ref(`fleets/${fleetId}/shift_routes/${shiftId}/${bucketMs}`).set({
+                lat: Number(lat.toFixed(6)),
+                lng: Number(lng.toFixed(6)),
+                velocidad_kmh: Number(speedKmh.toFixed(1)),
+                timestamp: ts,
+                turno_id: String(shiftId)
+            });
+            await firebaseDB.ref(`driver_positions/${userId}`).update({
+                lat, lng, lat_raw: lat, lng_raw: lng,
+                speed: Number(speedKmh.toFixed(1)),
+                last_heartbeat: ts,
+                updated_at: new Date(ts).toISOString(),
+                shift_status: 'IN_PROGRESS',
+                shiftId: String(shiftId),
+                fleetId
+            });
+        } catch (_) {}
+    }
+
     function startShiftHeartbeat() {
         _registerShiftNavigationGuards();
         if (_shiftHeartbeatInterval) {
             clearInterval(_shiftHeartbeatInterval);
             _shiftHeartbeatInterval = null;
         }
+        if (_shiftRouteRecorderInterval) {
+            clearInterval(_shiftRouteRecorderInterval);
+            _shiftRouteRecorderInterval = null;
+        }
         sendShiftHeartbeat();
+        recordActiveShiftRoutePoint();
         _shiftHeartbeatInterval = setInterval(sendShiftHeartbeat, 60000);
+        _shiftRouteRecorderInterval = setInterval(recordActiveShiftRoutePoint, 12000);
     }
 
     function stopShiftHeartbeat() {
         if (_shiftHeartbeatInterval) {
             clearInterval(_shiftHeartbeatInterval);
             _shiftHeartbeatInterval = null;
+        }
+        if (_shiftRouteRecorderInterval) {
+            clearInterval(_shiftRouteRecorderInterval);
+            _shiftRouteRecorderInterval = null;
         }
     }
 

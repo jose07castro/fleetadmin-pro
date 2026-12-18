@@ -1166,8 +1166,11 @@ const ShiftsModule = (() => {
                     </td>
                     ${Auth.isOwner() ? `
                     <td data-label="Acciones">
-                        <button class="btn btn-icon btn-primary" onclick="ShiftsModule.editShift('${s.id}')" title="Editar" style="margin-right:var(--space-2);">✏️</button>
-                        <button class="btn btn-icon btn-danger" onclick="ShiftsModule.deleteShift('${s.id}')" title="Eliminar">🗑️</button>
+                        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; justify-content:flex-end;">
+                            <button class="btn btn-sm btn-secondary" onclick="ShiftsModule.openSpeedAudit('${s.id}')" title="Auditar Velocidad (OSM)" style="padding:4px 8px; font-size:12px; border-color:#38bdf8; color:#38bdf8; font-weight:700;">🚦 Auditar</button>
+                            <button class="btn btn-icon btn-primary" onclick="ShiftsModule.editShift('${s.id}')" title="Editar">✏️</button>
+                            <button class="btn btn-icon btn-danger" onclick="ShiftsModule.deleteShift('${s.id}')" title="Eliminar">🗑️</button>
+                        </div>
                     </td>
                     ` : ''}
                 </tr>
@@ -2579,12 +2582,286 @@ const ShiftsModule = (() => {
         } catch(e) {}
     }
 
+    // =====================================================
+    // AUDITORÍA DE VELOCIDAD EN TURNOS FINALIZADOS (SOLO ADMIN)
+    // =====================================================
+    let _auditMapInstance = null;
+    let _auditMapMarkers = [];
+    let _lastAuditData = null;
+
+    function _getAuditApiBaseUrl() {
+        try {
+            if (typeof window !== 'undefined' && window.location) {
+                const proto = window.location.protocol;
+                const host = window.location.hostname;
+                if (proto === 'file:' || proto === 'capacitor:' || host === 'localhost' || host === '127.0.0.1') {
+                    return 'https://fleetadmin-web-nueva.onrender.com';
+                }
+                return window.location.origin || 'https://fleetadmin-web-nueva.onrender.com';
+            }
+        } catch (_) {}
+        return 'https://fleetadmin-web-nueva.onrender.com';
+    }
+
+    function closeSpeedAuditModal() {
+        _auditMapMarkers.forEach(m => { try { m.remove(); } catch (_) {} });
+        _auditMapMarkers = [];
+        if (_auditMapInstance) {
+            try { _auditMapInstance.remove(); } catch (_) {}
+            _auditMapInstance = null;
+        }
+        const existing = document.getElementById('speedAuditModalOverlay');
+        if (existing) existing.remove();
+    }
+
+    function _renderAuditMapAndMarkers(audit) {
+        const mapEl = document.getElementById('speedAuditMapCanvas');
+        if (!mapEl || typeof FleetMapEngine === 'undefined' || typeof maplibregl === 'undefined') return;
+
+        _auditMapMarkers.forEach(m => { try { m.remove(); } catch (_) {} });
+        _auditMapMarkers = [];
+        if (_auditMapInstance) {
+            try { _auditMapInstance.remove(); } catch (_) {}
+            _auditMapInstance = null;
+        }
+
+        const coords = Array.isArray(audit.routePreviewCoords) ? audit.routePreviewCoords : [];
+        const events = Array.isArray(audit.events) ? audit.events : [];
+        const centerCoord = coords[0] || (events[0] ? [events[0].lng, events[0].lat] : [-60.6393, -32.9468]);
+
+        _auditMapInstance = FleetMapEngine.createMap(mapEl, {
+            center: [centerCoord[1], centerCoord[0]],
+            zoom: 13
+        });
+        if (!_auditMapInstance) return;
+
+        const addRouteLayerAndPins = () => {
+            if ((_auditMapInstance._fleetActiveLayer || 'dark') === 'dark') {
+                FleetMapEngine.applyCustomDarkVectorStyle(_auditMapInstance);
+            }
+            if (coords.length >= 2) {
+                try {
+                    const geojson = {
+                        type: 'Feature',
+                        geometry: { type: 'LineString', coordinates: coords }
+                    };
+                    if (_auditMapInstance.getSource('audit-route-src')) {
+                        _auditMapInstance.getSource('audit-route-src').setData(geojson);
+                    } else {
+                        _auditMapInstance.addSource('audit-route-src', { type: 'geojson', data: geojson });
+                        _auditMapInstance.addLayer({
+                            id: 'audit-route-line',
+                            type: 'line',
+                            source: 'audit-route-src',
+                            paint: { 'line-color': '#38bdf8', 'line-width': 3.5, 'line-opacity': 0.85 }
+                        });
+                    }
+                } catch (_) {}
+            }
+
+            const catColors = { calles: '#ef4444', avenidas: '#f59e0b', rutas: '#a855f7' };
+            events.forEach((ev, idx) => {
+                if (!ev.lat || !ev.lng) return;
+                const el = document.createElement('div');
+                const col = catColors[ev.category] || '#ef4444';
+                el.style.cssText = `width:26px;height:26px;border-radius:50%;background:${col};border:2.5px solid #fff;color:#fff;font-size:11px;font-weight:900;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,0.55);`;
+                el.textContent = String(idx + 1);
+                const popup = new maplibregl.Popup({ offset: 14 }).setHTML(`
+                    <div style="color:#0f172a; font-size:12px; line-height:1.35;">
+                        <strong>#${idx + 1} · ${Components.escapeHTML(ev.categoryLabel || '')}</strong><br>
+                        🛣️ ${Components.escapeHTML(ev.roadName || '-')}<br>
+                        🕒 ${Components.escapeHTML(ev.timeLabel || '')}<br>
+                        🚨 <strong style="color:#dc2626;">${ev.maxSpeed} km/h</strong> (Límite ${ev.limit} km/h)
+                    </div>
+                `);
+                const marker = new maplibregl.Marker({ element: el })
+                    .setLngLat([Number(ev.lng), Number(ev.lat)])
+                    .setPopup(popup)
+                    .addTo(_auditMapInstance);
+                marker._auditIndex = idx;
+                _auditMapMarkers.push(marker);
+            });
+
+            if (coords.length >= 2 || events.length >= 1) {
+                try {
+                    const bounds = new maplibregl.LngLatBounds();
+                    coords.forEach(c => bounds.extend(c));
+                    events.forEach(e => { if (e.lat && e.lng) bounds.extend([Number(e.lng), Number(e.lat)]); });
+                    _auditMapInstance.fitBounds(bounds, { padding: 36, maxZoom: 15, duration: 400 });
+                } catch (_) {}
+            }
+        };
+
+        _auditMapInstance.on('style.load', addRouteLayerAndPins);
+        _auditMapInstance.on('load', addRouteLayerAndPins);
+    }
+
+    function focusSpeedAuditEvent(index) {
+        const ev = _lastAuditData && Array.isArray(_lastAuditData.events) ? _lastAuditData.events[index] : null;
+        if (!ev || !_auditMapInstance || !ev.lat || !ev.lng) return;
+        _auditMapInstance.flyTo({ center: [Number(ev.lng), Number(ev.lat)], zoom: 16, duration: 500 });
+        const marker = _auditMapMarkers.find(m => m._auditIndex === index);
+        if (marker && typeof marker.togglePopup === 'function') {
+            const popup = marker.getPopup();
+            if (!popup || !popup.isOpen()) marker.togglePopup();
+        }
+    }
+
+    async function openSpeedAudit(shiftId, forceRecalc = false) {
+        if (typeof Auth === 'undefined' || !Auth.isOwner()) {
+            Components.showToast('Solo el Administrador puede auditar velocidad.', 'danger');
+            return;
+        }
+
+        closeSpeedAuditModal();
+        const modal = document.createElement('div');
+        modal.id = 'speedAuditModalOverlay';
+        modal.style.cssText = 'position:fixed; inset:0; z-index:2147483640; background:rgba(2,6,23,0.84); backdrop-filter:blur(5px); display:flex; align-items:center; justify-content:center; padding:12px; overflow-y:auto;';
+        modal.innerHTML = `
+            <div style="width:100%; max-width:860px; max-height:92vh; overflow-y:auto; background:var(--bg-secondary, #0f172a); color:var(--text-primary, #f8fafc); border:1px solid var(--border-color); border-radius:16px; padding:18px; box-shadow:0 20px 50px rgba(0,0,0,0.65);">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px; border-bottom:1px solid var(--border-color); padding-bottom:10px;">
+                    <div>
+                        <h3 style="margin:0; font-size:1.15rem; font-weight:800;">🚦 Auditoría de Velocidad (OpenStreetMap)</h3>
+                        <div style="font-size:0.78rem; color:var(--text-secondary);">Análisis de excesos sostenidos (&gt; 45 km/h · tolerancia +5 km/h)</div>
+                    </div>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="ShiftsModule.closeSpeedAuditModal()">✕ Cerrar</button>
+                </div>
+                <div id="speedAuditModalBody" style="text-align:center; padding:26px;">
+                    <div style="font-size:2rem; margin-bottom:8px;">⏳</div>
+                    <div style="font-weight:700;">Analizando recorrido GPS con OpenStreetMap...</div>
+                    <div style="font-size:0.8rem; color:var(--text-secondary); margin-top:4px;">Esto puede demorar unos segundos la primera vez; luego queda guardado en caché.</div>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(modal);
+
+        try {
+            const fleetId = String(Auth.getFleetId() || DB.getFleet() || '').replace(/^fleets\//, '');
+            const res = await fetch(`${_getAuditApiBaseUrl()}/api/shifts/${encodeURIComponent(shiftId)}/speed-audit`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    fleetId,
+                    requesterId: Auth.getUserId(),
+                    force: Boolean(forceRecalc)
+                })
+            });
+            const data = await res.json();
+            if (!res.ok || !data.ok) throw new Error(data.error || 'Error ejecutando auditoría');
+
+            _lastAuditData = data;
+            const body = document.getElementById('speedAuditModalBody');
+            if (!body) return;
+
+            if (!data.hasRouteData) {
+                body.innerHTML = `
+                    <div style="background:rgba(245,158,11,0.12); border:1.5px solid #f59e0b; border-radius:12px; padding:18px; text-align:left;">
+                        <div style="font-size:1.05rem; font-weight:800; color:#fbbf24; margin-bottom:6px;">📭 Turno sin traza GPS histórica</div>
+                        <div style="font-size:0.88rem; color:var(--text-primary); line-height:1.45;">
+                            ${Components.escapeHTML(data.message || 'Este turno no cuenta con historial de puntos GPS guardado.')}
+                        </div>
+                        <div style="font-size:0.8rem; color:var(--text-secondary); margin-top:10px;">
+                            👤 <strong>Chofer:</strong> ${Components.escapeHTML(data.driverName || '-')} · 🚘 ${Components.escapeHTML(data.vehicleName || '-')}
+                        </div>
+                    </div>
+                `;
+                return;
+            }
+
+            const s = data.summary || {};
+            const cal = s.calles || { count: 0, maxSpeed: 0 };
+            const ave = s.avenidas || { count: 0, maxSpeed: 0 };
+            const rut = s.rutas || { count: 0, maxSpeed: 0 };
+            const events = Array.isArray(data.events) ? data.events : [];
+            const catBadges = {
+                calles: { txt: '🏘️ Calle (40)', bg: 'rgba(239,68,68,0.18)', col: '#f87171' },
+                avenidas: { txt: '🛣️ Avenida (60)', bg: 'rgba(245,158,11,0.18)', col: '#fbbf24' },
+                rutas: { txt: '🛣️ Ruta / Au. (100)', bg: 'rgba(168,85,247,0.2)', col: '#c084fc' }
+            };
+
+            body.innerHTML = `
+                <div style="text-align:left;">
+                    <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+                        <div style="font-size:0.85rem;">
+                            👤 <strong>${Components.escapeHTML(data.driverName || '-')}</strong> · 🚘 ${Components.escapeHTML(data.vehicleName || '-')}
+                            <div style="font-size:0.75rem; color:var(--text-secondary);">
+                                Puntos GPS: <strong>${data.pointsCount}</strong> · Vel. Máx. Global: <strong>${data.maxSpeedOverall} km/h</strong>
+                            </div>
+                        </div>
+                        <div style="display:flex; align-items:center; gap:8px;">
+                            <span style="background:rgba(56,189,248,0.16); color:#38bdf8; padding:4px 10px; border-radius:999px; font-size:0.74rem; font-weight:800;">
+                                ${data.cached ? '💾 Guardado' : '🔍 Recién auditado'}
+                            </span>
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="ShiftsModule.openSpeedAudit('${Components.escapeHTML(shiftId)}', true)">🔄 Re-auditar</button>
+                        </div>
+                    </div>
+
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(175px, 1fr)); gap:10px; margin-bottom:12px;">
+                        <div style="background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.35); border-radius:12px; padding:10px;">
+                            <div style="font-size:0.74rem; color:#f87171; font-weight:800;">🏘️ CALLES (LÍMITE 40 km/h)</div>
+                            <div style="font-size:1.35rem; font-weight:900; margin:2px 0;">${cal.count} excesos</div>
+                            <div style="font-size:0.76rem; color:var(--text-secondary);">Máx: <strong>${cal.maxSpeed || 0} km/h</strong> (tol. 45)</div>
+                        </div>
+                        <div style="background:rgba(245,158,11,0.1); border:1px solid rgba(245,158,11,0.35); border-radius:12px; padding:10px;">
+                            <div style="font-size:0.74rem; color:#fbbf24; font-weight:800;">🛣️ AVENIDAS (LÍMITE 60 km/h)</div>
+                            <div style="font-size:1.35rem; font-weight:900; margin:2px 0;">${ave.count} excesos</div>
+                            <div style="font-size:0.76rem; color:var(--text-secondary);">Máx: <strong>${ave.maxSpeed || 0} km/h</strong> (tol. 65)</div>
+                        </div>
+                        <div style="background:rgba(168,85,247,0.12); border:1px solid rgba(168,85,247,0.4); border-radius:12px; padding:10px;">
+                            <div style="font-size:0.74rem; color:#c084fc; font-weight:800;">🛣️ RUTAS / AU. (LÍMITE 100 km/h)</div>
+                            <div style="font-size:1.35rem; font-weight:900; margin:2px 0;">${rut.count} excesos</div>
+                            <div style="font-size:0.76rem; color:var(--text-secondary);">Máx: <strong>${rut.maxSpeed || 0} km/h</strong> (tol. 105)</div>
+                        </div>
+                    </div>
+
+                    <div id="speedAuditMapCanvas" style="width:100%; height:240px; border-radius:12px; overflow:hidden; border:1px solid var(--border-color); margin-bottom:12px; position:relative; background:#0b1120;"></div>
+
+                    <div style="font-size:0.86rem; font-weight:800; margin-bottom:8px;">📋 Detalle de Excesos (${events.length})</div>
+                    ${events.length === 0 ? `
+                        <div style="background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.4); border-radius:10px; padding:12px; color:#34d399; font-weight:700;">
+                            ✅ Sin excesos de velocidad sostenidos registrados en todo el turno.
+                        </div>
+                    ` : `
+                        <div style="display:flex; flex-direction:column; gap:8px;">
+                            ${events.map((ev, idx) => {
+                                const cb = catBadges[ev.category] || catBadges.calles;
+                                return `
+                                    <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; background:rgba(255,255,255,0.03); border:1px solid var(--border-color); border-radius:10px; padding:10px 12px;">
+                                        <div>
+                                            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                                <span style="font-weight:900; font-size:0.82rem;">#${idx + 1}</span>
+                                                <span style="background:${cb.bg}; color:${cb.col}; padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:800;">${cb.txt}</span>
+                                                <strong style="font-size:0.9rem;">${Components.escapeHTML(ev.roadName || '-')}</strong>
+                                            </div>
+                                            <div style="font-size:0.78rem; color:var(--text-secondary); margin-top:3px;">
+                                                🕒 ${Components.escapeHTML(ev.timeLabel || '-')} · 🚨 <strong style="color:#f87171;">${ev.maxSpeed} km/h</strong> vs Límite ${ev.limit} km/h (+${ev.excessKmH} km/h) · ~${ev.durationSec}s
+                                            </div>
+                                        </div>
+                                        <button type="button" class="btn btn-secondary btn-sm" onclick="ShiftsModule.focusSpeedAuditEvent(${idx})">📍 Ver mapa</button>
+                                    </div>
+                                `;
+                            }).join('')}
+                        </div>
+                    `}
+                </div>
+            `;
+
+            _renderAuditMapAndMarkers(data);
+        } catch (err) {
+            const body = document.getElementById('speedAuditModalBody');
+            if (body) {
+                body.innerHTML = `<div style="color:#f87171; font-weight:700;">❌ ${Components.escapeHTML(err.message || 'Error cargando auditoría')}</div>`;
+            }
+        }
+    }
+
     return {
         render, startShift, endShift, selectShiftType, deleteShift, editShift, saveEditShift, previewPhoto, validateEditKm,
         openAdminCloseShiftModal, onAdminCloseShiftInputChange, toggleAdminCloseOilFields, submitAdminCloseShift,
         onStartShiftInputChange, onEndShiftInputChange, recalculateVehicleOdometer, syncVehicleOdometersInDom,
         getActiveShiftData: () => ({ shiftId: _activeShiftId, vehicleId: _activeVehicleId, vehicleName: _activeVehicleName }),
         checkActiveShift, hydrateActiveShift, extendActiveShift, dismissBatteryBanner,
+        openSpeedAudit, closeSpeedAuditModal, focusSpeedAuditEvent,
         _debug: {
             isAdminOrOwnerAccount: _isAdminOrOwnerAccount,
             validateStartShiftData: _validateStartShiftData,

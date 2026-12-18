@@ -23,6 +23,9 @@ const ArcaInvoicing = require('./services/arcaInvoicing');
 // Importar Servicio de Verificación de Pasajeros ("Cliente Seguro" con Gemini Vision)
 const PassengerVerification = require('./services/passengerVerification');
 
+// Importar Servicio de Auditoría de Velocidad (Turnos Finalizados + Grabador de Recorrido)
+const SpeedAudit = require('./services/speedAudit');
+
 // Habilitar CORS para todas las peticiones (requerido para clientes Capacitor/móviles)
 app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -5637,6 +5640,11 @@ app.post('/api/driver/location', async (req, res) => {
         await db.ref(`driver_positions/${driver_id}`).update(updateData);
         res.json({ ok: true, lat: finalLat, lng: finalLng, corrected, shiftClosedRemotely });
 
+        // Grabador periódico de recorrido GPS (cada 12s durante turnos activos)
+        if (SpeedAudit && typeof SpeedAudit.recordFromDriverPosition === 'function') {
+            SpeedAudit.recordFromDriverPosition(db, driver_id, updateData, () => _getCanonicalFleetContext(db)).catch(() => {});
+        }
+
         // Verificación en segundo plano de posibles infracciones de fotomulta
         if (SpeedInfractions && typeof SpeedInfractions.checkPosition === 'function') {
             SpeedInfractions.checkPosition({
@@ -5655,6 +5663,68 @@ app.post('/api/driver/location', async (req, res) => {
     }
 });
 
+
+// ============================================
+// Auditoría de Velocidad para Turnos Terminados (SOLO Administrador)
+// ============================================
+async function handleShiftSpeedAudit(req, res) {
+    try {
+        const db = WhatsappBot.getDb();
+        if (!db) return res.status(503).json({ ok: false, error: 'Base de datos no disponible.' });
+
+        const shiftId = String(req.params.shiftId || '').trim();
+        const rawFleetId = req.body?.fleetId || req.query?.fleetId;
+        const requesterId = req.body?.requesterId || req.query?.requesterId;
+        const force = req.body?.force === true || req.query?.force === 'true';
+
+        if (!shiftId) return res.status(400).json({ ok: false, error: 'shiftId requerido.' });
+
+        const fleetId = await _resolveServerFleetId(rawFleetId);
+        const isAdmin = await _isAuthorizedPassengerAdmin(db, fleetId, requesterId);
+        if (!isAdmin) {
+            return res.status(403).json({ ok: false, error: 'Privacidad: solo el Administrador puede auditar velocidad.' });
+        }
+
+        const shiftSnap = await db.ref(`fleets/${fleetId}/shifts/${shiftId}`).once('value');
+        if (!shiftSnap.exists()) {
+            return res.status(404).json({ ok: false, error: 'Turno no encontrado.' });
+        }
+        const shift = { id: shiftId, ...(shiftSnap.val() || {}) };
+        if (shift.status === 'active' || shift.shiftState === 'IN_PROGRESS') {
+            return res.status(400).json({ ok: false, error: 'La auditoría de velocidad solo está disponible para turnos ya terminados.' });
+        }
+
+        const auditRef = db.ref(`fleets/${fleetId}/shift_speed_audits/${shiftId}`);
+        if (!force) {
+            const cachedSnap = await auditRef.once('value');
+            if (cachedSnap.exists()) {
+                const cachedVal = cachedSnap.val();
+                if (cachedVal && cachedVal.hasRouteData) {
+                    return res.json({ ...cachedVal, cached: true });
+                }
+            }
+        }
+
+        const routeSnap = await db.ref(`fleets/${fleetId}/shift_routes/${shiftId}`).once('value');
+        const rawRoute = routeSnap.exists()
+            ? routeSnap.val()
+            : (shift.route || shift.points || shift.gpsHistory || shift.track || shift.locations || null);
+
+        const result = await SpeedAudit.auditShiftRoute({ shiftId, shift, rawRoutePoints: rawRoute });
+        if (result.hasRouteData) {
+            await auditRef.set(result);
+        } else {
+            result.message = 'Este turno no tiene historial de recorrido GPS guardado porque es anterior a la activación del grabador de rutas (antes solo se guardaba la última posición en tiempo real). Los turnos nuevos que finalicen a partir de ahora quedarán registrados automáticamente para auditar.';
+        }
+
+        return res.json({ ...result, cached: false });
+    } catch (e) {
+        console.error('❌ [SPEED-AUDIT] Error:', e.message);
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+}
+app.get('/api/shifts/:shiftId/speed-audit', handleShiftSpeedAudit);
+app.post('/api/shifts/:shiftId/speed-audit', handleShiftSpeedAudit);
 
 // ============================================
 // Funciones Auxiliares para Alertas Dinámicas
@@ -7279,6 +7349,9 @@ app.listen(PORT, '0.0.0.0', () => {
                                 heading: pos.heading,
                                 source: pos._source || 'firebase_live'
                             });
+                            if (SpeedAudit && typeof SpeedAudit.recordFromDriverPosition === 'function') {
+                                SpeedAudit.recordFromDriverPosition(db, driverId, pos, () => _getCanonicalFleetContext(db)).catch(() => {});
+                            }
                         }
                     } catch (err) {
                         console.error('❌ Error procesando posición en listener de fotomultas:', err.message);
