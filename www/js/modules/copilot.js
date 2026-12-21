@@ -4303,6 +4303,25 @@ const CopilotModule = (() => {
      * Obligatoria y prioritaria al volumen del SO (sin opción de silencio total).
      */
 
+    const _ROUTE_OR_KM_REGEX = /\b(RN|RP|AU|A0\d*|AO\d*|ruta(\s+nacional|\s+provincial)?|autopista|circunvalaci[oó]n|km\.?|kil[oó]metro)\b/i;
+
+    function _isRouteOrHighwayRadar(target) {
+        if (!target) return false;
+        const combined = [target.name, target.address, target.desc].filter(Boolean).join(' ');
+        return _ROUTE_OR_KM_REGEX.test(combined);
+    }
+
+    function _formatDistanceSpeech(rawDist) {
+        const d = Number(rawDist) || 300;
+        if (d >= 950) {
+            const km = Math.round((d / 1000) * 10) / 10;
+            if (Math.abs(km - 1) < 0.05) return '1 kilómetro';
+            return `${Number.isInteger(km) ? km : km.toFixed(1)} kilómetros`;
+        }
+        const distRound = Math.max(20, Math.round(d / 10) * 10);
+        return `${distRound} metros`;
+    }
+
     function _formatRadarSpeechName(name) {
         if (!name) return 'cruce con cámara';
         return name
@@ -4327,10 +4346,13 @@ const CopilotModule = (() => {
         const firstName = _getDriverFirstName();
         const prefix = firstName ? `${firstName}, ` : '';
         const limit = target.speedLimit ?? target.maxSpeed ?? target.limit ?? 60;
-        const rawDist = Number(distanceStage) || 300;
-        const distRound = Math.max(20, Math.round(rawDist / 10) * 10);
+        const distPhrase = _formatDistanceSpeech(distanceStage);
+        // En rutas/autopistas o radares con referencia de km, NO leer ruta ni km para evitar confusión
+        if (_isRouteOrHighwayRadar(target)) {
+            return `${prefix}atención, fotomulta a ${distPhrase}, máxima ${limit}.`;
+        }
         const locationName = _formatRadarSpeechName(target.name);
-        return `${prefix}foto multa en ${locationName} a ${distRound} metros, máxima ${limit}.`;
+        return `${prefix}foto multa en ${locationName} a ${distPhrase}, máxima ${limit}.`;
     }
 
     function _getTrafficSpeechText(target, dist) {
@@ -4347,7 +4369,7 @@ const CopilotModule = (() => {
             return text;
         } else {
             const limit = target.speedLimit ?? target.maxSpeed ?? target.limit ?? 60;
-            return `${prefix}foto multa a ${distRound} metros, máxima ${limit}.`;
+            return `${prefix}atención, fotomulta a ${_formatDistanceSpeech(dist)}, máxima ${limit}.`;
         }
     }
 
@@ -5501,6 +5523,8 @@ const CopilotModule = (() => {
         getTrackingState: () => radarTrackingState,
         getLastPosition: () => _lastPosition,
         getDistanceInMeters: getDistanceInMeters,
+        getRadarSpeechText: _getRadarSpeechText,
+        isRouteOrHighwayRadar: _isRouteOrHighwayRadar,
         dismissHUD,
         testAlert
     };

@@ -1046,6 +1046,28 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
         return new int[]{175, 355};
     }
 
+    private static final java.util.regex.Pattern ROUTE_OR_KM_PATTERN = java.util.regex.Pattern.compile(
+        "\\b(RN|RP|AU|A0\\d*|AO\\d*|ruta(\\s+nacional|\\s+provincial)?|autopista|circunvalaci[oó]n|km\\.?|kil[oó]metro)\\b",
+        java.util.regex.Pattern.CASE_INSENSITIVE
+    );
+
+    private boolean isRouteOrHighwayRadar(RosarioRadars.StaticRadar radar) {
+        if (radar == null) return false;
+        String combined = ((radar.name != null ? radar.name : "") + " " + (radar.desc != null ? radar.desc : "")).trim();
+        return ROUTE_OR_KM_PATTERN.matcher(combined).find();
+    }
+
+    private String formatDistanceSpeech(int distMeters) {
+        if (distMeters >= 950) {
+            double km = Math.round((distMeters / 1000.0) * 10.0) / 10.0;
+            if (Math.abs(km - 1.0) < 0.05) return "1 kilómetro";
+            if (km == Math.floor(km)) return ((int) km) + " kilómetros";
+            return String.format(Locale.US, "%.1f kilómetros", km);
+        }
+        int distRounded = Math.max(20, Math.round(distMeters / 10.0f) * 10);
+        return distRounded + " metros";
+    }
+
     private String formatRadarSpeechName(String name) {
         if (name == null || name.trim().isEmpty()) return "cruce con cámara";
         return name
@@ -1213,11 +1235,19 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
     private void speakRadarConcise(RosarioRadars.StaticRadar radar, int actualDistanceMeters, int currentSpeedKmH) {
         String firstName = getDriverFirstName();
         String prefix = !firstName.isEmpty() ? firstName + ", " : "";
-        String locationName = formatRadarSpeechName(radar.name);
-        int distRounded = Math.max(20, Math.round(actualDistanceMeters / 10.0f) * 10);
-        String message = String.format(Locale.getDefault(),
-            "%sfoto multa en %s a %d metros, máxima %d.",
-            prefix, locationName, distRounded, radar.speedLimit);
+        String distPhrase = formatDistanceSpeech(actualDistanceMeters);
+        String message;
+        // En rutas/autopistas o radares con referencia de km, NO leer ruta ni km para evitar confusión
+        if (isRouteOrHighwayRadar(radar)) {
+            message = String.format(Locale.getDefault(),
+                "%satención, fotomulta a %s, máxima %d.",
+                prefix, distPhrase, radar.speedLimit);
+        } else {
+            String locationName = formatRadarSpeechName(radar.name);
+            message = String.format(Locale.getDefault(),
+                "%sfoto multa en %s a %s, máxima %d.",
+                prefix, locationName, distPhrase, radar.speedLimit);
+        }
         Log.i(TAG, "📷 [RADAR NATIVO-MANDATORY] Primer aviso único (" + actualDistanceMeters + "m): \"" + message + "\"");
         wakeScreenForAlert();
         // Eliminar cualquier notificación heads-up previa para que nunca tape el overlay transparente grande
