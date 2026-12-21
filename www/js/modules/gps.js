@@ -1188,62 +1188,85 @@ const GPSModule = (() => {
             else if (alert.type === 'accident') popupLabel = '💥 Accidente de Tránsito';
             else if (alert.type === 'traffic') popupLabel = '🚗 Tránsito Demorado';
 
-            let audioButtonHtml = '';
-            if (alert.audioUrl) {
-                audioButtonHtml = `
-                    <div style="margin-top: 10px; border-top: 1px solid #e2e8f0; padding-top: 8px;">
-                        <button id="play-btn-${id}" class="audio-play-btn btn btn-primary btn-sm" 
-                            onclick="GPSModule.playAudio('${alert.audioUrl}', 'play-btn-${id}')"
-                            style="width: 100%; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 12px; font-size: 11px; border-radius: 8px; font-weight: 600; cursor: pointer; border: none; background: #3b82f6; color: white;">
-                            ▶️ Escuchar Audio
-                        </button>
-                    </div>
-                `;
-            }
+            const DISMISSED_POPUPS_KEY = 'fleet_dismissed_alert_popups';
+            const _getDismissedMap = () => {
+                try {
+                    const raw = localStorage.getItem(DISMISSED_POPUPS_KEY);
+                    const map = raw ? JSON.parse(raw) : {};
+                    const tNow = Date.now();
+                    let dirty = false;
+                    for (const k of Object.keys(map)) {
+                        if (!map[k] || Number(map[k]) <= tNow) { delete map[k]; dirty = true; }
+                    }
+                    if (dirty) localStorage.setItem(DISMISSED_POPUPS_KEY, JSON.stringify(map));
+                    return map;
+                } catch (_) { return {}; }
+            };
+            const _isDismissed = (aid) => Boolean(_getDismissedMap()[String(aid)]);
+            const _markDismissed = (aid, expAt) => {
+                try {
+                    const map = _getDismissedMap();
+                    const expNum = Number(expAt);
+                    map[String(aid)] = (expNum && expNum > Date.now()) ? expNum + 60 * 60 * 1000 : Date.now() + 12 * 60 * 60 * 1000;
+                    localStorage.setItem(DISMISSED_POPUPS_KEY, JSON.stringify(map));
+                } catch (_) {}
+            };
 
-            // Si hay descripción de IA/Resumen limpio, mostrarlo como primario. Si no, usar texto original recortado.
-            const cleanSummary = alert.description || (alert.originalText ? alert.originalText.substring(0, 60) : '');
-            
-            // Texto original en un desplegable <details>
-            let detailsHtml = '';
-            if (alert.originalText) {
-                detailsHtml = `
-                    <details style="margin-top: 6px; text-align: left; font-size: 10px; color: #64748b; cursor: pointer; outline: none;">
-                        <summary style="font-weight: 600; color: #3b82f6; outline: none; margin-bottom: 2px;">Ver texto original</summary>
-                        <div style="max-height: 65px; overflow-y: auto; padding: 4px 6px; background: #f8fafc; border-radius: 4px; border: 1px solid #e2e8f0; font-style: italic; white-space: pre-wrap; line-height: 1.2; color: #334155;">
-                            "${alert.originalText}"
-                        </div>
-                    </details>
-                `;
-            }
+            const remainingMin = Math.max(0, Math.round(((Number(alert.expiresAt) || (Date.now() + 3600000)) - Date.now()) / 60000));
+            const audioButtonHtml = alert.audioUrl ? `
+                <button id="play-btn-${id}" class="audio-play-btn"
+                    onclick="GPSModule.playAudio('${alert.audioUrl}', 'play-btn-${id}')"
+                    style="width:100%; display:flex; align-items:center; justify-content:center; gap:5px; padding:5px 8px; font-size:11px; border-radius:6px; font-weight:700; cursor:pointer; border:none; background:#2563eb; color:#ffffff; line-height:1.1;">
+                    ▶️ Escuchar Audio
+                </button>
+            ` : '';
 
+            const shortLoc = alert.location ? String(alert.location).trim() : '';
             const popupContent = `
-                <div style="text-align:center; padding:8px; font-family:Inter,sans-serif; min-width: 160px; max-width: 220px; color: #1e293b;">
-                    <strong style="display:block; margin-bottom:6px; font-size:13px; color: ${borderColor};">${popupLabel}</strong>
-                    <p style="margin:0 0 6px 0; font-size:12px; font-weight:700;">${alert.location}</p>
-                    ${cleanSummary ? `<p style="margin:0 0 6px 0; font-size:11px; font-weight: 500; color: #334155; line-height: 1.3;">${cleanSummary}</p>` : ''}
-                    ${detailsHtml}
-                    <span style="font-size:9px; color:#94a3b8; display:block; margin-top:6px;">Reportado por WhatsApp</span>
+                <div class="radar-alert-popup">
+                    <div class="alert-popup-header ${alert.type || 'warning'}">
+                        ${popupLabel}
+                    </div>
+                    <div class="alert-popup-body">
+                        ${shortLoc ? `<div class="alert-loc-compact">📍 ${shortLoc}</div>` : ''}
+                        <div class="alert-expiry">⏱️ Expira en: ${remainingMin} min</div>
+                    </div>
                     ${audioButtonHtml}
+                    <div class="alert-popup-actions">
+                        <button class="btn-confirm" onclick="GPSModule.confirmAlert('${id}')">👍 Sigue ahí</button>
+                        <button class="btn-dismiss" onclick="GPSModule.dismissAlert('${id}')">👎 Ya no está</button>
+                    </div>
                 </div>
             `;
 
             if (markers[id]) {
                 markers[id].setPosition(latlng);
                 markers[id].setHtml(iconHtml);
-                markers[id].setPopupContent(popupContent);
+                markers[id].setPopupContent(popupContent, {
+                    className: 'alert-compact-popup',
+                    maxWidth: '230px',
+                    onClose: () => _markDismissed(id, alert.expiresAt)
+                });
+                if (typeof markers[id].setPopupClassName === 'function') markers[id].setPopupClassName('alert-compact-popup');
+                if (typeof markers[id].setPopupCloseHandler === 'function') {
+                    markers[id].setPopupCloseHandler(() => _markDismissed(id, alert.expiresAt));
+                }
             } else {
                 const MarkerClass = _getHTMLMapMarkerClass();
                 const marker = new MarkerClass(latlng, iconHtml, popupContent, 40, 40);
+                if (typeof marker.setPopupClassName === 'function') marker.setPopupClassName('alert-compact-popup');
+                if (typeof marker.setPopupCloseHandler === 'function') {
+                    marker.setPopupCloseHandler(() => _markDismissed(id, alert.expiresAt));
+                }
                 marker.setMap(map);
                 markers[id] = marker;
 
-                // Auto-enfocar mapa y abrir popup para NUEVAS alertas si el mapa existe
-                if (map) {
+                // Auto-enfocar mapa y abrir popup solo si el usuario no cerró antes esta alerta con "X"
+                if (map && !_isDismissed(id)) {
                     map.panTo(latlng);
                     map.setZoom(14);
                     setTimeout(() => {
-                        if (markers[id]) {
+                        if (markers[id] && !_isDismissed(id)) {
                             markers[id].openPopup();
                         }
                     }, 500);
@@ -1484,8 +1507,45 @@ const GPSModule = (() => {
         map = null;
     }
 
+    async function confirmAlert(alertId) {
+        try {
+            const isGlobal = String(alertId || '').startsWith('wsp_') || Boolean(_gpsGlobalAlertsCache && _gpsGlobalAlertsCache[alertId]);
+            const fleetId = typeof Auth !== 'undefined' ? Auth.getFleetId() : null;
+            const path = isGlobal ? `global_traffic_alerts/${alertId}` : (fleetId ? `fleets/${fleetId}/traffic_alerts/${alertId}` : null);
+            if (!path || typeof firebaseDB === 'undefined') return;
+            await firebaseDB.ref(path).transaction(cur => {
+                if (cur) {
+                    cur.confirmations = (cur.confirmations || 0) + 1;
+                    cur.expiresAt = Math.max(cur.expiresAt || 0, Date.now() + 15 * 60 * 1000);
+                }
+                return cur;
+            });
+            if (typeof Components !== 'undefined') Components.showToast('¡Gracias por confirmar!', 'success');
+        } catch (e) { console.error('[GPS] Error confirmando alerta:', e); }
+    }
+
+    async function dismissAlert(alertId) {
+        try {
+            const raw = localStorage.getItem('fleet_dismissed_alert_popups');
+            const mapObj = raw ? JSON.parse(raw) : {};
+            mapObj[String(alertId)] = Date.now() + 12 * 60 * 60 * 1000;
+            localStorage.setItem('fleet_dismissed_alert_popups', JSON.stringify(mapObj));
+        } catch (_) {}
+        if (markers[alertId] && typeof markers[alertId].closePopup === 'function') {
+            markers[alertId].closePopup();
+        }
+        try {
+            const isGlobal = String(alertId || '').startsWith('wsp_') || Boolean(_gpsGlobalAlertsCache && _gpsGlobalAlertsCache[alertId]);
+            const fleetId = typeof Auth !== 'undefined' ? Auth.getFleetId() : null;
+            const path = isGlobal ? `global_traffic_alerts/${alertId}` : (fleetId ? `fleets/${fleetId}/traffic_alerts/${alertId}` : null);
+            if (!path || typeof firebaseDB === 'undefined') return;
+            await firebaseDB.ref(path).update({ status: 'dismissed' });
+            if (typeof Components !== 'undefined') Components.showToast('Alerta marcada como inactiva', 'info');
+        } catch (e) { console.error('[GPS] Error descartando alerta:', e); }
+    }
+
     return {
-        render, saveToken, simulateGPS, toggleMapStyle, toggleDriverFullscreen, playAudio, cleanup,
+        render, saveToken, simulateGPS, toggleMapStyle, toggleDriverFullscreen, playAudio, confirmAlert, dismissAlert, cleanup,
         _debug: {
             updateFleetDriverMarkers: _updateFleetDriverMarkers,
             setTestMap: (m) => { map = m; },

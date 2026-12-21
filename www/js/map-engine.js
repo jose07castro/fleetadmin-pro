@@ -487,6 +487,9 @@ const FleetMapEngine = (() => {
                 this._mlPopup = null;
                 this._rootEl = null;
                 this._wrapperEl = null;
+                this._onPopupClose = null;
+                this._popupClassName = '';
+                this._suppressPopupClose = false;
 
                 if (typeof maplibregl !== 'undefined' && typeof document !== 'undefined') {
                     const rootEl = document.createElement('div');
@@ -564,7 +567,9 @@ const FleetMapEngine = (() => {
                     this._mlMarker.addTo(targetMap);
                     this._syncDom();
                 } else {
+                    this._suppressPopupClose = true;
                     try { this._mlMarker.remove(); } catch (_) {}
+                    this._suppressPopupClose = false;
                     this._map = null;
                 }
             }
@@ -595,24 +600,68 @@ const FleetMapEngine = (() => {
                 }
             }
 
-            setPopupContent(content) {
+            setPopupContent(content, popupOpts = null) {
                 this.popupHtml = content;
+                if (popupOpts && typeof popupOpts.onClose === 'function') {
+                    this._onPopupClose = popupOpts.onClose;
+                }
+                if (popupOpts && popupOpts.className) {
+                    this._popupClassName = popupOpts.className;
+                }
                 if (!this._mlMarker) return;
                 if (this._mlPopup) {
                     this._mlPopup.setHTML(content || '');
+                    if (this._popupClassName && typeof this._mlPopup.addClassName === 'function') {
+                        try { this._mlPopup.addClassName(this._popupClassName); } catch (_) {}
+                    }
                 } else if (content && typeof maplibregl !== 'undefined' && typeof maplibregl.Popup === 'function') {
-                    this._mlPopup = new maplibregl.Popup({
+                    const pOpts = {
                         offset: Math.round(this.height / 2) + 4,
-                        maxWidth: '300px',
+                        maxWidth: (popupOpts && popupOpts.maxWidth) || '300px',
                         closeButton: true
-                    }).setHTML(content);
+                    };
+                    if (this._popupClassName) pOpts.className = this._popupClassName;
+                    this._mlPopup = new maplibregl.Popup(pOpts).setHTML(content);
+                    this._mlPopup.on('close', () => {
+                        if (!this._suppressPopupClose && typeof this._onPopupClose === 'function') {
+                            this._onPopupClose();
+                        }
+                    });
                     this._mlMarker.setPopup(this._mlPopup);
+                }
+            }
+
+            setPopupCloseHandler(cb) {
+                this._onPopupClose = typeof cb === 'function' ? cb : null;
+                if (this._mlPopup && !this._popupCloseBound) {
+                    this._popupCloseBound = true;
+                    this._mlPopup.on('close', () => {
+                        if (!this._suppressPopupClose && typeof this._onPopupClose === 'function') {
+                            this._onPopupClose();
+                        }
+                    });
+                }
+            }
+
+            setPopupClassName(cls) {
+                this._popupClassName = cls || '';
+                if (this._mlPopup && cls && typeof this._mlPopup.addClassName === 'function') {
+                    try { this._mlPopup.addClassName(cls); } catch (_) {}
+                }
+            }
+
+            closePopup() {
+                if (this._mlPopup && typeof this._mlPopup.isOpen === 'function' && this._mlPopup.isOpen()) {
+                    this._suppressPopupClose = true;
+                    try { this._mlMarker.togglePopup(); } catch (_) {}
+                    this._suppressPopupClose = false;
                 }
             }
 
             openPopup() {
                 if (this._mlMarker && this._map && this.popupHtml) {
                     if (this._mlPopup && typeof this._mlPopup.isOpen === 'function' && !this._mlPopup.isOpen()) {
+                        this._suppressPopupClose = false;
                         this._mlMarker.togglePopup();
                     }
                 }

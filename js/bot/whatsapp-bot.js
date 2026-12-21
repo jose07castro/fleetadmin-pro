@@ -5457,8 +5457,9 @@ Si no hay movimientos financieros detectados, respondé: []`;
         };
     }
 
-    async function sendTextMessage(targetPhone, messageText) {
-        if (String(targetPhone).endsWith('@g.us') && _isGroupDeleted(targetPhone)) {
+    async function sendTextMessage(targetPhone, messageText, options = {}) {
+        const allowDeletedGroup = Boolean(options && options.allowDeletedGroup);
+        if (String(targetPhone).endsWith('@g.us') && _isGroupDeleted(targetPhone) && !allowDeletedGroup) {
             console.warn(`🚫 [SEND-GROUP-BLOCKED] Intento de enviar mensaje a grupo eliminado: ${targetPhone}`);
             return { success: false, reason: 'group_deleted' };
         }

@@ -525,6 +525,18 @@
     function showOperativeAlertBanner(alert, distMeters = null) {
         if (typeof document === 'undefined' || !document.body || !alert) return;
         const alertId = alert.id || '';
+        // Respetar cierre manual persistido con "X" en localStorage
+        if (alertId) {
+            try {
+                const rawDis = localStorage.getItem('fleet_dismissed_alert_popups');
+                if (rawDis) {
+                    const disMap = JSON.parse(rawDis);
+                    if (disMap && disMap[String(alertId)] && Number(disMap[String(alertId)]) > Date.now()) {
+                        return;
+                    }
+                }
+            } catch (_) {}
+        }
         const typeMeta = {
             police:     { icon: '🚔', title: 'OPERATIVO POLICIAL', color: '#3b82f6' },
             checkpoint: { icon: '🚧', title: 'OPERATIVO / CONTROL', color: '#f59e0b' },
@@ -576,7 +588,7 @@
                         <div style="font-size:11px; color:#94a3b8;">🕒 ${horaAR} hs (AR)</div>
                     </div>
                 </div>
-                <button type="button" onclick="document.getElementById('operative-live-banner')?.remove()" style="background:rgba(255,255,255,0.1); border:none; color:#cbd5e1; border-radius:8px; width:28px; height:28px; cursor:pointer; font-weight:800;">✕</button>
+                <button type="button" id="operativeBannerCloseBtn" style="background:rgba(255,255,255,0.1); border:none; color:#cbd5e1; border-radius:8px; width:28px; height:28px; cursor:pointer; font-weight:800;">✕</button>
             </div>
             <div style="margin-top:8px; font-size:15px; font-weight:800; color:#ffffff; line-height:1.3;">📍 ${loc}</div>
             ${desc && desc !== loc ? `<div style="margin-top:4px; font-size:12px; color:#cbd5e1; line-height:1.35;">${String(desc).slice(0, 140)}</div>` : ''}
@@ -585,6 +597,21 @@
                 <button type="button" id="operativeBannerSpeakBtn" style="padding:8px 12px; border:1px solid rgba(255,255,255,0.22); border-radius:8px; background:rgba(255,255,255,0.08); color:#f8fafc; font-weight:700; font-size:12px; cursor:pointer;">🔊 Escuchar</button>
             </div>
         `;
+        const closeBtn = document.getElementById('operativeBannerCloseBtn');
+        if (closeBtn) {
+            closeBtn.onclick = () => {
+                if (alertId) {
+                    try {
+                        const rawDis = localStorage.getItem('fleet_dismissed_alert_popups');
+                        const disMap = rawDis ? JSON.parse(rawDis) : {};
+                        const expNum = Number(alert.expiresAt);
+                        disMap[String(alertId)] = (expNum && expNum > Date.now()) ? expNum + 60 * 60 * 1000 : Date.now() + 12 * 60 * 60 * 1000;
+                        localStorage.setItem('fleet_dismissed_alert_popups', JSON.stringify(disMap));
+                    } catch (_) {}
+                }
+                document.getElementById('operative-live-banner')?.remove();
+            };
+        }
         const mapBtn = document.getElementById('operativeBannerMapBtn');
         if (mapBtn) {
             mapBtn.onclick = () => {

@@ -227,9 +227,10 @@ async function reportInfraction({ driverId, driverName, radar, speed, source = '
     const targetGroupJid = getTrabajoGroupJid();
     if (_whatsappBot && typeof _whatsappBot.sendTextMessage === 'function') {
         try {
-            waResult = await _whatsappBot.sendTextMessage(targetGroupJid, messageText);
+            waResult = await _whatsappBot.sendTextMessage(targetGroupJid, messageText, { allowDeletedGroup: true });
             console.log(`📤 [SPEED-INFRACTION] Enviado a WhatsApp grupo Trabajo (${targetGroupJid}) ->`, waResult);
         } catch (we) {
+            waResult = { success: false, error: we.message };
             console.error('❌ [SPEED-INFRACTION] Error enviando a WhatsApp:', we.message);
         }
     } else {
@@ -251,7 +252,8 @@ async function reportInfraction({ driverId, driverName, radar, speed, source = '
                 speedLimit: radar.limit || 40,
                 source: source,
                 targetGroup: targetGroupJid,
-                sentWhatsApp: waResult?.success === true
+                sentWhatsApp: waResult?.success === true,
+                waError: waResult?.success === true ? null : (waResult?.reason || waResult?.error || 'send_failed')
             };
 
             await _db.ref('speed_infractions').push(infractionLog);
@@ -358,7 +360,7 @@ async function testInfraction(testDriverName = 'Pablo', testVehicleName = 'Chevr
     console.log(messageText);
 
     if (_whatsappBot && typeof _whatsappBot.sendTextMessage === 'function') {
-        return await _whatsappBot.sendTextMessage(targetGroupJid, messageText);
+        return await _whatsappBot.sendTextMessage(targetGroupJid, messageText, { allowDeletedGroup: true });
     }
     return { success: false, reason: 'bot_unavailable' };
 }

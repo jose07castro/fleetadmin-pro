@@ -1345,50 +1345,68 @@ const RadarModule = (() => {
             </div>
         `;
 
-        const cleanSummary = data.description || (data.originalText ? data.originalText.substring(0, 60) : '');
+        const DISMISSED_POPUPS_KEY = 'fleet_dismissed_alert_popups';
 
-        let detailsHtml = '';
-        if (data.originalText) {
-            detailsHtml = `
-                <details style="margin-top: 6px; text-align: left; font-size: 10px; color: #64748b; cursor: pointer; outline: none;">
-                    <summary style="font-weight: 600; color: #3b82f6; outline: none; margin-bottom: 2px;">Ver texto original</summary>
-                    <div style="max-height: 65px; overflow-y: auto; padding: 4px 6px; background: #f8fafc; border-radius: 4px; border: 1px solid #e2e8f0; font-style: italic; white-space: pre-wrap; line-height: 1.2; color: #334155;">
-                        "${data.originalText}"
-                    </div>
-                </details>
-            `;
+        function _getDismissedAlertPopups() {
+            try {
+                const raw = localStorage.getItem(DISMISSED_POPUPS_KEY);
+                const map = raw ? JSON.parse(raw) : {};
+                const now = Date.now();
+                let changed = false;
+                for (const k of Object.keys(map)) {
+                    if (!map[k] || Number(map[k]) <= now) {
+                        delete map[k];
+                        changed = true;
+                    }
+                }
+                if (changed) localStorage.setItem(DISMISSED_POPUPS_KEY, JSON.stringify(map));
+                return map;
+            } catch (_) {
+                return {};
+            }
+        }
+
+        function _isAlertPopupDismissed(alertId) {
+            if (!alertId) return false;
+            const map = _getDismissedAlertPopups();
+            return Boolean(map[String(alertId)]);
+        }
+
+        function _markAlertPopupDismissed(alertId, expiresAt) {
+            if (!alertId) return;
+            try {
+                const map = _getDismissedAlertPopups();
+                const fallbackExpiry = Date.now() + 12 * 60 * 60 * 1000;
+                const expNum = Number(expiresAt);
+                map[String(alertId)] = (expNum && expNum > Date.now()) ? expNum + 60 * 60 * 1000 : fallbackExpiry;
+                localStorage.setItem(DISMISSED_POPUPS_KEY, JSON.stringify(map));
+            } catch (_) {}
         }
 
         const effectiveAudioUrl = data.audioUrl || '';
-        let audioButtonHtml = '';
-        if (effectiveAudioUrl) {
-            audioButtonHtml = `
-                <div style="margin-top: 10px; border-top: 1px solid #e2e8f0; padding-top: 8px;">
-                    <button id="play-btn-${id}" class="audio-play-btn btn btn-primary btn-sm" 
-                        onclick="RadarModule.playAudio('${data.audioUrl}', 'play-btn-${id}')"
-                        style="width: 100%; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 12px; font-size: 11px; border-radius: 8px; font-weight: 600; cursor: pointer; border: none; background: #3b82f6; color: white;">
-                        ▶️ Escuchar Audio
-                    </button>
-                </div>
-            `;
-        }
+        const remainingMin = Math.max(0, Math.round(((Number(data.expiresAt) || (Date.now() + 3600000)) - Date.now()) / 60000));
+        const audioButtonHtml = effectiveAudioUrl ? `
+            <button id="play-btn-${id}" class="audio-play-btn"
+                onclick="RadarModule.playAudio('${effectiveAudioUrl}', 'play-btn-${id}')"
+                style="width:100%; display:flex; align-items:center; justify-content:center; gap:5px; padding:5px 8px; font-size:11px; border-radius:6px; font-weight:700; cursor:pointer; border:none; background:#2563eb; color:#ffffff; line-height:1.1;">
+                ▶️ Escuchar Audio
+            </button>
+        ` : '';
 
+        const shortLoc = data.location ? String(data.location).trim() : '';
         const popupContent = `
-            <div class="radar-alert-popup" style="padding: 4px; font-family: Inter, sans-serif; min-width: 160px; max-width: 220px;">
-                <div class="alert-popup-header ${type}" style="font-weight: bold; color: ${borderColor}; font-size: 13px; margin-bottom: 6px; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px;">
+            <div class="radar-alert-popup">
+                <div class="alert-popup-header ${type}">
                     ${label}
                 </div>
-                <div class="alert-popup-body" style="font-size: 11px; color: #1e293b; line-height: 1.3;">
-                    ${cleanSummary ? `<p style="font-weight: 600; margin: 0 0 6px 0; font-size: 12px;">${cleanSummary}</p>` : ''}
-                    <p style="margin: 2px 0;"><strong>Ubicación:</strong> ${data.location}</p>
-                    <p style="margin: 2px 0;"><strong>Detectado:</strong> ${new Date(data.timestamp).toLocaleTimeString()}</p>
-                    <p class="alert-expiry" style="margin: 2px 0; color: #ef4444; font-weight: 500;">Expira en: ${Math.round((data.expiresAt - Date.now()) / 60000)} min</p>
-                    ${detailsHtml}
-                    ${audioButtonHtml}
+                <div class="alert-popup-body">
+                    ${shortLoc ? `<div class="alert-loc-compact">📍 ${shortLoc}</div>` : ''}
+                    <div class="alert-expiry">⏱️ Expira en: ${remainingMin} min</div>
                 </div>
-                <div class="alert-popup-actions" style="margin-top: 10px; display: flex; gap: 6px; justify-content: space-between;">
-                    <button class="btn-confirm" onclick="RadarModule.confirmAlert('${id}')" style="flex: 1; padding: 4px 8px; font-size: 10px; border-radius: 4px; border: 1px solid #d1d5db; background: #f3f4f6; cursor: pointer; font-weight: 500;">👍 Sigue ahí</button>
-                    <button class="btn-dismiss" onclick="RadarModule.dismissAlert('${id}')" style="flex: 1; padding: 4px 8px; font-size: 10px; border-radius: 4px; border: 1px solid #d1d5db; background: #f3f4f6; cursor: pointer; font-weight: 500;">👎 Ya no está</button>
+                ${audioButtonHtml}
+                <div class="alert-popup-actions">
+                    <button class="btn-confirm" onclick="RadarModule.confirmAlert('${id}')">👍 Sigue ahí</button>
+                    <button class="btn-dismiss" onclick="RadarModule.dismissAlert('${id}')">👎 Ya no está</button>
                 </div>
             </div>
         `;
@@ -1399,33 +1417,48 @@ const RadarModule = (() => {
             // Alerta existente: actualizar posición, contenido HTML y popup
             _alertMarkers[id].setPosition(latlng);
             _alertMarkers[id].setHtml(iconHtml);
-            _alertMarkers[id].setPopupContent(popupContent);
+            _alertMarkers[id].setPopupContent(popupContent, {
+                className: 'alert-compact-popup',
+                maxWidth: '230px',
+                onClose: () => _markAlertPopupDismissed(id, data.expiresAt)
+            });
+            if (typeof _alertMarkers[id].setPopupClassName === 'function') _alertMarkers[id].setPopupClassName('alert-compact-popup');
+            if (typeof _alertMarkers[id].setPopupCloseHandler === 'function') {
+                _alertMarkers[id].setPopupCloseHandler(() => _markAlertPopupDismissed(id, data.expiresAt));
+            }
         } else {
             // Alerta NUEVA: instanciar HTMLMapMarker (40x40 -> anchor exacto 20, 20)
             const MarkerClass = _getHTMLMapMarkerClass();
             const marker = new MarkerClass(latlng, iconHtml, popupContent, 40, 40);
+            if (typeof marker.setPopupClassName === 'function') marker.setPopupClassName('alert-compact-popup');
+            if (typeof marker.setPopupCloseHandler === 'function') {
+                marker.setPopupCloseHandler(() => _markAlertPopupDismissed(id, data.expiresAt));
+            }
             marker.setMap(_map);
             _alertMarkers[id] = marker;
-            
-            // Auto-enfocar el mapa en la nueva alerta con una animación suave
-            if (_map) {
-                _map.panTo(latlng);
-                _map.setZoom(14);
-            }
 
-            // Abrir automáticamente la ventana emergente para que el conductor vea la alerta y pueda reproducir el audio
-            setTimeout(() => {
-                if (_alertMarkers[id]) {
-                    _alertMarkers[id].openPopup();
+            const alreadyDismissed = _isAlertPopupDismissed(id);
+            if (!alreadyDismissed) {
+                // Auto-enfocar el mapa en la nueva alerta con una animación suave
+                if (_map) {
+                    _map.panTo(latlng);
+                    _map.setZoom(14);
                 }
-                if (window._lastPlayedAudioAlertId === id) {
-                    const btn = document.getElementById('play-btn-' + id);
-                    if (btn) btn.innerHTML = '🔊 Reproduciendo...';
-                } else if (effectiveAudioUrl && (Date.now() - (data.timestamp || 0) < 180000)) {
-                    console.log('🎵 [RADAR-MAPA] Auto-reproduciendo audio de nueva alerta:', effectiveAudioUrl);
-                    RadarModule.playAudio(effectiveAudioUrl, 'play-btn-' + id);
-                }
-            }, 500);
+
+                // Abrir automáticamente la ventana emergente compacta solo si el usuario no la cerró antes con la "X"
+                setTimeout(() => {
+                    if (_alertMarkers[id] && !_isAlertPopupDismissed(id)) {
+                        _alertMarkers[id].openPopup();
+                    }
+                    if (window._lastPlayedAudioAlertId === id) {
+                        const btn = document.getElementById('play-btn-' + id);
+                        if (btn) btn.innerHTML = '🔊 Reproduciendo...';
+                    } else if (effectiveAudioUrl && (Date.now() - (data.timestamp || 0) < 180000)) {
+                        console.log('🎵 [RADAR-MAPA] Auto-reproduciendo audio de nueva alerta:', effectiveAudioUrl);
+                        RadarModule.playAudio(effectiveAudioUrl, 'play-btn-' + id);
+                    }
+                }, 500);
+            }
         }
     }
 
@@ -1605,16 +1638,19 @@ const RadarModule = (() => {
     // ============ FEEDBACK LOGIC ============
 
     async function confirmAlert(alertId) {
+        const isGlobal = Boolean(_globalAlertsCache && _globalAlertsCache[alertId]);
         const fleetId = Auth.getFleetId();
-        if (!fleetId) return;
+        const targetPath = isGlobal
+            ? `global_traffic_alerts/${alertId}`
+            : (fleetId ? `fleets/${fleetId}/traffic_alerts/${alertId}` : null);
+        if (!targetPath) return;
 
         try {
-            const ref = firebaseDB.ref(`fleets/${fleetId}/traffic_alerts/${alertId}`);
+            const ref = firebaseDB.ref(targetPath);
             await ref.transaction(current => {
                 if (current) {
                     current.confirmations = (current.confirmations || 0) + 1;
-                    // Extender vida 15 min si hay confirmación
-                    current.expiresAt = Math.max(current.expiresAt, Date.now() + (15 * 60 * 1000));
+                    current.expiresAt = Math.max(current.expiresAt || 0, Date.now() + (15 * 60 * 1000));
                 }
                 return current;
             });
@@ -1623,11 +1659,26 @@ const RadarModule = (() => {
     }
 
     async function dismissAlert(alertId) {
+        // Persistir cierre inmediatamente para que no vuelva a abrirse automáticamente
+        try {
+            const raw = localStorage.getItem('fleet_dismissed_alert_popups');
+            const map = raw ? JSON.parse(raw) : {};
+            map[String(alertId)] = Date.now() + 12 * 60 * 60 * 1000;
+            localStorage.setItem('fleet_dismissed_alert_popups', JSON.stringify(map));
+        } catch (_) {}
+        if (_alertMarkers[alertId] && typeof _alertMarkers[alertId].closePopup === 'function') {
+            _alertMarkers[alertId].closePopup();
+        }
+
+        const isGlobal = Boolean(_globalAlertsCache && _globalAlertsCache[alertId]);
         const fleetId = Auth.getFleetId();
-        if (!fleetId) return;
+        const targetPath = isGlobal
+            ? `global_traffic_alerts/${alertId}`
+            : (fleetId ? `fleets/${fleetId}/traffic_alerts/${alertId}` : null);
+        if (!targetPath) return;
 
         try {
-            const ref = firebaseDB.ref(`fleets/${fleetId}/traffic_alerts/${alertId}`);
+            const ref = firebaseDB.ref(targetPath);
             await ref.update({ status: 'dismissed' });
             if (typeof Components !== 'undefined') Components.showToast('Alerta marcada como inactiva', 'info');
         } catch(e) { console.error('Error dismissing alert:', e); }
