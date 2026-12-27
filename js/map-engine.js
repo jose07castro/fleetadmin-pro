@@ -489,6 +489,7 @@ const FleetMapEngine = (() => {
                 this._wrapperEl = null;
                 this._onPopupClose = null;
                 this._popupClassName = '';
+                this._popupCloseBound = false;
                 this._suppressPopupClose = false;
 
                 if (typeof maplibregl !== 'undefined' && typeof document !== 'undefined') {
@@ -568,7 +569,8 @@ const FleetMapEngine = (() => {
                     this._syncDom();
                 } else {
                     this._suppressPopupClose = true;
-                    try { this._mlMarker.remove(); } catch (_) {}
+                    try { if (this._mlPopup && typeof this._mlPopup.remove === 'function') this._mlPopup.remove(); } catch (_) {}
+                    try { if (this._mlMarker && typeof this._mlMarker.remove === 'function') this._mlMarker.remove(); } catch (_) {}
                     this._suppressPopupClose = false;
                     this._map = null;
                 }
@@ -622,6 +624,7 @@ const FleetMapEngine = (() => {
                     };
                     if (this._popupClassName) pOpts.className = this._popupClassName;
                     this._mlPopup = new maplibregl.Popup(pOpts).setHTML(content);
+                    this._popupCloseBound = true;
                     this._mlPopup.on('close', () => {
                         if (!this._suppressPopupClose && typeof this._onPopupClose === 'function') {
                             this._onPopupClose();

@@ -647,6 +647,15 @@ const GPSModule = (() => {
         });
 
         if (_fleetDriversRef) _fleetDriversRef.off();
+        if (window._gpsServerTimeRef) { try { window._gpsServerTimeRef.off('value'); } catch (_) {} window._gpsServerTimeRef = null; }
+        window._gpsMountedAtMs = Date.now();
+        window._gpsServerTimeOffsetMs = 0;
+        try {
+            window._gpsServerTimeRef = firebase.database().ref('.info/serverTimeOffset');
+            window._gpsServerTimeRef.on('value', (s) => {
+                window._gpsServerTimeOffsetMs = Number(s.val()) || 0;
+            });
+        } catch (_) {}
         _fleetDriversRef = firebase.database().ref('driver_positions');
         _fleetDriversRef.on('value', (snap) => {
             const positions = snap.val() || {};
@@ -880,13 +889,16 @@ const GPSModule = (() => {
             }
 
             const isOwnerView = typeof Auth !== 'undefined' && Auth.isOwner();
+            const gpsServerNow = Date.now() + (Number(window._gpsServerTimeOffsetMs) || 0);
+            const gpsAgeServerMs = updateTime > 0 ? Math.max(0, gpsServerNow - updateTime) : Number.MAX_SAFE_INTEGER;
+            const gpsGraceElapsed = (Date.now() - (window._gpsMountedAtMs || 0)) >= 10000;
             const isIrregular = data.status === 'DESCONEXION_IRREGULAR' ||
-                (isInRealShift && data.shift_status === 'IN_PROGRESS' && updateTime > 0 && ageMs > 3 * 60 * 1000);
-            if (isOwnerView && isIrregular && data.status !== 'DESCONEXION_IRREGULAR' && typeof firebase !== 'undefined' && firebase.database) {
+                (gpsGraceElapsed && isInRealShift && data.shift_status === 'IN_PROGRESS' && updateTime > 0 && gpsAgeServerMs > 3 * 60 * 1000);
+            if (isOwnerView && gpsGraceElapsed && isIrregular && data.status !== 'DESCONEXION_IRREGULAR' && gpsAgeServerMs > 210 * 1000 && typeof firebase !== 'undefined' && firebase.database) {
                 firebase.database().ref(`driver_positions/${entry.rawKey}`).update({
                     status: 'DESCONEXION_IRREGULAR',
                     shift_status: 'DESCONEXION_IRREGULAR',
-                    last_heartbeat_gap: ageMs
+                    last_heartbeat_gap: gpsAgeServerMs
                 }).catch(() => {});
             }
 
@@ -1474,6 +1486,8 @@ const GPSModule = (() => {
         if (_fleetShiftsRef) { try { _fleetShiftsRef.off(); } catch (_) {} _fleetShiftsRef = null; }
         if (_gpsGlobalAlertsRef) { try { _gpsGlobalAlertsRef.off('value'); } catch (_) {} _gpsGlobalAlertsRef = null; }
         if (_gpsFleetAlertsRef) { try { _gpsFleetAlertsRef.off('value'); } catch (_) {} _gpsFleetAlertsRef = null; }
+        if (window._gpsServerTimeRef) { try { window._gpsServerTimeRef.off('value'); } catch (_) {} window._gpsServerTimeRef = null; }
+        try { document.body.style.overflow = ''; } catch (_) {}
         _activeShiftDrivers = new Set();
         _activeShiftIds = new Set();
         _fleetVehiclesById = {};

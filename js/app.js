@@ -256,7 +256,7 @@ if (window.location.hostname === 'localhost' ||
    ============================================ */
 
 const App = (() => {
-    const LOCAL_APP_VERSION = '1.2.278';
+    const LOCAL_APP_VERSION = '1.2.279';
     window.APP_VERSION = LOCAL_APP_VERSION;
 
     let _lastResumeTime = 0; // Top-level App IIFE
@@ -599,6 +599,7 @@ const App = (() => {
                 RadarModule.close();
             } else {
                 document.getElementById('radarFullscreen')?.remove();
+                try { document.body.style.overflow = ''; } catch (_) {}
             }
             return true;
         }

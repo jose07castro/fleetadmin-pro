@@ -28,6 +28,21 @@ const RadarModule = (() => {
     let _isProcessingSnapshot = false;
     let _queuedPositionsSnapshot = undefined;
     let _fleetMetaCache = { ts: 0, users: [], vehicles: [], beltByVehicle: {} };
+    let _serverTimeRef = null;
+    let _connectedRef = null;
+    let _serverTimeOffsetMs = 0;
+    let _isFirebaseConnected = false;
+    let _mapOpenedAtMs = 0;
+    let _initMapRetryTimer = null;
+    let _fitBoundsTimer = null;
+    let _resumeReconnectTimer = null;
+    let _alertPopupTimers = new Map();
+    let _driverStatusCache = {};
+    const DISCONNECT_GRACE_MS = 10000; // 10s gracia inicial al abrir mapa antes de alertar desconexión
+
+    function _getServerNow() {
+        return Date.now() + (Number(_serverTimeOffsetMs) || 0);
+    }
 
     let _HTMLMapMarkerClass = null;
     let _isZooming = false;
@@ -59,7 +74,16 @@ const RadarModule = (() => {
 
     function open() {
         if (_isOpen) return;
+        // Limpiar cualquier contenedor huérfano antes de abrir
+        document.querySelectorAll('#radarFullscreen, .radar-fullscreen').forEach(el => {
+            try { el.remove(); } catch (_) {}
+        });
         _isOpen = true;
+        _mapOpenedAtMs = Date.now();
+        _hasUserPanned = false;
+        _driverStatusCache = {};
+        _isProcessingSnapshot = false;
+        _queuedPositionsSnapshot = undefined;
 
         // Create fullscreen container
         const container = document.createElement('div');
@@ -137,55 +161,106 @@ const RadarModule = (() => {
 
     function close() {
         _isOpen = false;
-
-        if (_watchId && typeof navigator !== 'undefined' && navigator.geolocation) {
-            try { navigator.geolocation.clearWatch(_watchId); } catch (_) {}
-            _watchId = null;
-        }
-
-        // Stop Firebase listener & resume handler
-        _stopFirebaseListener();
-        _stopAlertListener();
-        if (_visibilityHandler) {
-            try { document.removeEventListener('visibilitychange', _visibilityHandler); } catch (_) {}
-            try { window.removeEventListener('pageshow', _visibilityHandler); } catch (_) {}
-            _visibilityHandler = null;
-        }
-
-        // Destroy all markers cleanly before clearing references
-        Object.keys(_markers).forEach(_removeMarker);
-        _markers = {};
-        _markerMetaMap = {};
-        _lastAllPositions = null;
-        _isProcessingSnapshot = false;
-        _queuedPositionsSnapshot = undefined;
-        _clearCameraMarkers();
-        if (_map) {
-            if (typeof _map.remove === 'function') {
-                try { _map.remove(); } catch (_) {}
+        try {
+            // 1. Cancelar todos los timers y watchers pendientes
+            if (_initMapRetryTimer) { clearTimeout(_initMapRetryTimer); _initMapRetryTimer = null; }
+            if (_zoomResetTimer) { clearTimeout(_zoomResetTimer); _zoomResetTimer = null; }
+            if (_fitBoundsTimer) { clearTimeout(_fitBoundsTimer); _fitBoundsTimer = null; }
+            if (_resumeReconnectTimer) { clearTimeout(_resumeReconnectTimer); _resumeReconnectTimer = null; }
+            if (_trackingInterval) { clearInterval(_trackingInterval); _trackingInterval = null; }
+            for (const tId of _alertPopupTimers.values()) {
+                try { clearTimeout(tId); } catch (_) {}
             }
-            _map = null;
-        }
+            _alertPopupTimers.clear();
 
-        // Remove container
-        const container = document.getElementById('radarFullscreen');
-        if (container) {
-            container.classList.remove('radar-visible');
-            setTimeout(() => {
-                container.remove();
-                document.body.style.overflow = '';
-            }, 300);
+            if (_watchId !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+                try { navigator.geolocation.clearWatch(_watchId); } catch (_) {}
+                _watchId = null;
+            }
+
+            // 2. Detener audios y síntesis de voz
+            try {
+                if (currentAudio) {
+                    currentAudio.pause();
+                    currentAudio.src = '';
+                    currentAudio = null;
+                    currentAudioId = null;
+                }
+            } catch (_) {}
+            try {
+                if (typeof window !== 'undefined' && window.speechSynthesis) {
+                    window.speechSynthesis.cancel();
+                }
+            } catch (_) {}
+            try {
+                if (typeof CopilotModule !== 'undefined' && typeof CopilotModule.stopAudio === 'function') {
+                    CopilotModule.stopAudio();
+                }
+            } catch (_) {}
+
+            // 3. Cancelar TODOS los listeners de Firebase y eventos del navegador
+            _stopFirebaseListener();
+            _stopAlertListener();
+            if (_visibilityHandler) {
+                try { document.removeEventListener('visibilitychange', _visibilityHandler); } catch (_) {}
+                try { window.removeEventListener('pageshow', _visibilityHandler); } catch (_) {}
+                _visibilityHandler = null;
+            }
+
+            // 4. Destruir marcadores de autos, alertas y cámaras ANTES de eliminar MapLibre
+            Object.keys(_markers).forEach(_removeMarker);
+            _markers = {};
+            _markerMetaMap = {};
+            Object.keys(_alertMarkers).forEach(_removeAlertMarker);
+            _alertMarkers = {};
+            _clearCameraMarkers();
+
+            _lastAllPositions = null;
+            _isProcessingSnapshot = false;
+            _queuedPositionsSnapshot = undefined;
+            _hasUserPanned = false;
+            _isZooming = false;
+            _driverStatusCache = {};
+
+            if (_map) {
+                const mapToRemove = _map;
+                _map = null;
+                try {
+                    if (typeof mapToRemove.stop === 'function') mapToRemove.stop();
+                } catch (_) {}
+                try {
+                    if (typeof mapToRemove.remove === 'function') mapToRemove.remove();
+                } catch (mapErr) {
+                    console.warn('[RADAR] Error destruyendo instancia MapLibre:', mapErr);
+                }
+            }
+        } catch (err) {
+            console.warn('[RADAR] Error en close():', err);
+        } finally {
+            // 5. Desbloquear SIEMPRE la interfaz de inmediato (sin demora ni overlays invisibles)
+            try { document.body.style.overflow = ''; } catch (_) {}
+            try { document.body.style.pointerEvents = ''; } catch (_) {}
+            try {
+                document.querySelectorAll('#radarFullscreen, .radar-fullscreen').forEach(el => {
+                    el.style.pointerEvents = 'none';
+                    el.classList.remove('radar-visible');
+                    el.remove();
+                });
+            } catch (_) {}
         }
     }
 
     // ============ MAPLIBRE VECTOR MAP INIT ============
 
     function _initMap() {
+        if (!_isOpen) return;
         if (typeof maplibregl === 'undefined' || typeof FleetMapEngine === 'undefined') {
             console.warn('[RADAR] MapLibre GL no está cargado todavía. Reintentando en 200ms...');
-            setTimeout(_initMap, 200);
+            if (_initMapRetryTimer) clearTimeout(_initMapRetryTimer);
+            _initMapRetryTimer = setTimeout(_initMap, 200);
             return;
         }
+        _initMapRetryTimer = null;
 
         // Default center: Rosario, Argentina (approximate fleet location)
         const defaultLat = -33.0232;
@@ -517,12 +592,16 @@ const RadarModule = (() => {
 
         const heading = data.heading || 0;
         let speed = Number(data.speed) || 0;
+        const serverNowMs = _getServerNow();
         const updatedAt = data.updated_at ? new Date(data.updated_at) : null;
         const updatedAtMs = (updatedAt && !isNaN(updatedAt.getTime())) ? updatedAt.getTime() : 0;
-        const lastHeartbeatMs = Math.max(updatedAtMs, Number(data.last_heartbeat) || 0);
-        const timeAgoSecs = lastHeartbeatMs > 0 ? Math.floor((Date.now() - lastHeartbeatMs) / 1000) : 99999;
-        const gpsAgoSecs = updatedAtMs > 0 ? Math.floor((Date.now() - updatedAtMs) / 1000) : timeAgoSecs;
+        const rawHb = Number(data.last_heartbeat) || 0;
+        const normalizedHbMs = rawHb > 0 && rawHb < 1e12 ? rawHb * 1000 : rawHb;
+        const lastHeartbeatMs = Math.max(updatedAtMs, normalizedHbMs);
+        const timeAgoSecs = lastHeartbeatMs > 0 ? Math.max(0, Math.floor((serverNowMs - lastHeartbeatMs) / 1000)) : 99999;
+        const gpsAgoSecs = updatedAtMs > 0 ? Math.max(0, Math.floor((serverNowMs - updatedAtMs) / 1000)) : timeAgoSecs;
         const timeAgo = lastHeartbeatMs > 0 ? _timeAgo(new Date(lastHeartbeatMs)) : 'desconocido';
+        const graceElapsed = (Date.now() - _mapOpenedAtMs) >= DISCONNECT_GRACE_MS;
 
         // Si la posición GPS tiene más de 60s o proviene de heartbeat, la velocidad debe forzarse a 0 km/h
         if (gpsAgoSecs > 60 || data._source === 'native_heartbeat_ping') {
@@ -590,15 +669,20 @@ const RadarModule = (() => {
             }
         }
 
-        // DETECCIÓN DE DESCONEXIÓN IRREGULAR (> 3 minutos = 180s sin latidos y con turno REAL activo sin cierre formal)
-        if (hasActiveShift && !isFormalShiftEnd && timeAgoSecs > 180) {
-            effectiveStatus = 'DESCONEXION_IRREGULAR';
-            if (isOwnerOrAdmin && data.status !== 'DESCONEXION_IRREGULAR' && typeof firebaseDB !== 'undefined') {
-                firebaseDB.ref(`driver_positions/${fbWriteKey}`).update({
-                    status: 'DESCONEXION_IRREGULAR',
-                    shift_status: 'DESCONEXION_IRREGULAR',
-                    last_heartbeat_gap: timeAgoSecs * 1000
-                }).catch(() => {});
+        // DETECCIÓN DE DESCONEXIÓN IRREGULAR (> 3 minutos = 180s sin latidos, usando hora servidor + gracia inicial de 10s)
+        if (hasActiveShift && !isFormalShiftEnd && lastHeartbeatMs > 0 && timeAgoSecs > 180) {
+            if (graceElapsed) {
+                effectiveStatus = 'DESCONEXION_IRREGULAR';
+                // Solo persistir en Firebase si hay conexión confirmada al servidor, ya pasó la gracia y lleva > 210s reales
+                if (isOwnerOrAdmin && _isFirebaseConnected && timeAgoSecs > 210 && data.status !== 'DESCONEXION_IRREGULAR' && typeof firebaseDB !== 'undefined') {
+                    firebaseDB.ref(`driver_positions/${fbWriteKey}`).update({
+                        status: 'DESCONEXION_IRREGULAR',
+                        shift_status: 'DESCONEXION_IRREGULAR',
+                        last_heartbeat_gap: timeAgoSecs * 1000
+                    }).catch(() => {});
+                }
+            } else {
+                effectiveStatus = 'offline';
             }
         } else if (timeAgoSecs > 95 && effectiveStatus === 'active') {
             effectiveStatus = 'offline';
@@ -824,7 +908,7 @@ const RadarModule = (() => {
     }
 
     function _timeAgo(date) {
-        const seconds = Math.floor((Date.now() - date.getTime()) / 1000);
+        const seconds = Math.max(0, Math.floor((_getServerNow() - date.getTime()) / 1000));
         if (seconds < 30) return 'ahora';
         if (seconds < 60) return `hace ${seconds}s`;
         if (seconds < 3600) return `hace ${Math.floor(seconds / 60)}min`;
@@ -856,7 +940,9 @@ const RadarModule = (() => {
                 _lastReconnectMs = nowMs;
                 console.log('[RADAR] App volvió al frente — reconectando Firebase...');
                 _stopFirebaseListener();
-                setTimeout(() => {
+                if (_resumeReconnectTimer) clearTimeout(_resumeReconnectTimer);
+                _resumeReconnectTimer = setTimeout(() => {
+                    _resumeReconnectTimer = null;
                     if (!_isOpen) return;
                     _startFirebaseListener();
                     _loadTrafficAlerts();
@@ -1035,15 +1121,10 @@ const RadarModule = (() => {
                 }
             }
 
-            // Verificar transiciones de estado para disparar alertas sonoras y visuales
-            if (!window._driverStatusCache) {
-                try {
-                    const saved = sessionStorage.getItem('_driverStatusCache');
-                    window._driverStatusCache = saved ? JSON.parse(saved) : {};
-                } catch (e) { window._driverStatusCache = {}; }
-            }
-            const prevStatus = window._driverStatusCache[canonicalId] || null;
+            // Verificar transiciones de estado usando caché local del mapa (deduplicado por driverId)
+            const prevStatus = _driverStatusCache[canonicalId] || null;
             const newStatus = resolvedStatus;
+            const graceElapsedForAlert = (Date.now() - _mapOpenedAtMs) >= DISCONNECT_GRACE_MS;
 
             if (newStatus !== prevStatus) {
                 let rawName = data.driverName || (shift ? shift.driverName : null) || 'Chofer';
@@ -1056,44 +1137,50 @@ const RadarModule = (() => {
                 const lastWarningTime = window._radarWarningCooldowns[warningCooldownKey] || 0;
                 const nowMs = Date.now();
 
-                if (newStatus === 'DESCONEXION_IRREGULAR' && res && res.isAlive && (nowMs - lastWarningTime > 10 * 60 * 1000)) {
+                // Solo disparar alertas de desconexión tras la gracia inicial y deduplicadas por canonicalId
+                if (newStatus === 'DESCONEXION_IRREGULAR' && res && res.isAlive && graceElapsedForAlert && (nowMs - lastWarningTime > 10 * 60 * 1000)) {
                     window._radarWarningCooldowns[warningCooldownKey] = nowMs;
                     if (prevStatus !== null) {
                         playWarningBeep();
                         speakRadarAlert(`¡Alerta! Desconexión irregular detectada en el móvil de ${firstName}.`);
                     }
-                    showRadarWarning(`🚨 DESCONEXIÓN IRREGULAR: ${firstName}${plateText} lleva más de 3 min sin reportar latidos con turno en curso`, 'danger');
-                } else if (prevStatus !== null && (nowMs - lastWarningTime > 10 * 60 * 1000)) {
+                    showRadarWarning(`🚨 DESCONEXIÓN IRREGULAR: ${firstName}${plateText} lleva más de 3 min sin reportar latidos con turno en curso`, 'danger', `disc_${canonicalId}`);
+                } else if (prevStatus !== null && graceElapsedForAlert && (nowMs - lastWarningTime > 10 * 60 * 1000)) {
                     if (newStatus === 'app_killed') {
                         window._radarWarningCooldowns[warningCooldownKey] = nowMs;
                         playWarningBeep();
                         speakRadarAlert(`¡Atención! El conductor ${firstName} cerró la aplicación manualmente.`);
-                        showRadarWarning(`🚨 ${firstName}${plateText} cerró la app manualmente desde el panel de recientes`, 'danger');
+                        showRadarWarning(`🚨 ${firstName}${plateText} cerró la app manualmente desde el panel de recientes`, 'danger', `kill_${canonicalId}`);
                     } else if (newStatus === 'gps_desactivado') {
                         window._radarWarningCooldowns[warningCooldownKey] = nowMs;
                         playWarningBeep();
                         speakRadarAlert(`¡Alerta! El conductor ${firstName} apagó el GPS de su dispositivo.`);
-                        showRadarWarning(`El conductor ${firstName}${plateText} ha desactivado el GPS de su dispositivo`, 'warning');
+                        showRadarWarning(`El conductor ${firstName}${plateText} ha desactivado el GPS de su dispositivo`, 'warning', `gps_${canonicalId}`);
                     } else if (newStatus === 'suspicious_disconnect' && res && res.isAlive) {
                         window._radarWarningCooldowns[warningCooldownKey] = nowMs;
                         playWarningBeep();
                         speakRadarAlert(`¡Alerta! Se detectó una desconexión sospechosa de ${firstName}.`);
-                        showRadarWarning(`Desconexión sospechosa detectada para ${firstName}${plateText} (Sin señal)`, 'danger');
+                        showRadarWarning(`Desconexión sospechosa detectada para ${firstName}${plateText} (Sin señal)`, 'danger', `susp_${canonicalId}`);
                     } else if (newStatus === 'permissions_disabled' && res && res.isAlive) {
                         window._radarWarningCooldowns[warningCooldownKey] = nowMs;
                         playWarningBeep();
                         speakRadarAlert(`¡Alerta! El conductor ${firstName} desactivó los permisos de segundo plano o de batería.`);
-                        showRadarWarning(`Permisos de segundo plano / Batería desactivados en el celular de ${firstName}${plateText}`, 'warning');
+                        showRadarWarning(`Permisos de segundo plano / Batería desactivados en el celular de ${firstName}${plateText}`, 'warning', `perm_${canonicalId}`);
                     } else if (newStatus === 'logout_voluntario') {
                         window._radarWarningCooldowns[warningCooldownKey] = nowMs;
                         playWarningBeep();
                         speakRadarAlert(`El conductor ${firstName} ha cerrado sesión voluntariamente.`);
-                        showRadarWarning(`El conductor ${firstName}${plateText} ha cerrado sesión voluntariamente (Desconectado)`, 'info');
+                        showRadarWarning(`El conductor ${firstName}${plateText} ha cerrado sesión voluntariamente (Desconectado)`, 'info', `logout_${canonicalId}`);
                     }
                 }
 
-                window._driverStatusCache[canonicalId] = newStatus;
-                try { sessionStorage.setItem('_driverStatusCache', JSON.stringify(window._driverStatusCache)); } catch (e) {}
+                // Si el conductor vuelve a estar activo, limpiar banner previo de desconexión si existía
+                if (res && res.isFresh && (newStatus === 'active' || newStatus === 'moving' || newStatus === 'stopped')) {
+                    const staleToast = document.querySelector(`[data-dedup-key="disc_${canonicalId}"]`);
+                    if (staleToast) staleToast.remove();
+                }
+
+                _driverStatusCache[canonicalId] = newStatus;
             }
         }
 
@@ -1101,8 +1188,8 @@ const RadarModule = (() => {
         for (const existingId of Object.keys(_markers)) {
             if (!renderedCanonicalIds.has(existingId)) {
                 _removeMarker(existingId);
-                if (window._driverStatusCache && !dedupByCanonical[existingId]) {
-                    delete window._driverStatusCache[existingId];
+                if (_driverStatusCache && !dedupByCanonical[existingId]) {
+                    delete _driverStatusCache[existingId];
                 }
             }
         }
@@ -1150,11 +1237,27 @@ const RadarModule = (() => {
 
         // Activar auto-reconexión al volver del background
         _setupReconnectOnResume();
+        _stopFirebaseListener();
+
+        // Sincronizar hora real del servidor Firebase (.info/serverTimeOffset) y estado de conexión
+        try {
+            _serverTimeRef = firebaseDB.ref('.info/serverTimeOffset');
+            _serverTimeRef.on('value', (snap) => {
+                _serverTimeOffsetMs = Number(snap.val()) || 0;
+            });
+        } catch (_) {}
+        try {
+            _connectedRef = firebaseDB.ref('.info/connected');
+            _connectedRef.on('value', (snap) => {
+                _isFirebaseConnected = snap.val() === true;
+            });
+        } catch (_) {}
 
         _firebaseRef = firebaseDB.ref(DRIVER_POSITIONS_NODE);
 
         // Listen for all driver positions
         _firebaseRef.on('value', async (snap) => {
+            if (!_isOpen) return;
             _lastAllPositions = snap.val();
             await _processPositionsSnapshot(_lastAllPositions);
         });
@@ -1185,7 +1288,8 @@ const RadarModule = (() => {
         }
 
         // After first auto-fit, don't auto-fit again (let user pan freely)
-        setTimeout(() => { _hasUserPanned = true; }, 2000);
+        if (_fitBoundsTimer) clearTimeout(_fitBoundsTimer);
+        _fitBoundsTimer = setTimeout(() => { _fitBoundsTimer = null; _hasUserPanned = true; }, 2000);
     }
 
     function _stopFirebaseListener() {
@@ -1194,9 +1298,18 @@ const RadarModule = (() => {
             _heartbeatWatchdogTimer = null;
         }
         if (_firebaseRef) {
-            _firebaseRef.off('value');
+            try { _firebaseRef.off('value'); } catch (_) {}
             _firebaseRef = null;
         }
+        if (_serverTimeRef) {
+            try { _serverTimeRef.off('value'); } catch (_) {}
+            _serverTimeRef = null;
+        }
+        if (_connectedRef) {
+            try { _connectedRef.off('value'); } catch (_) {}
+            _connectedRef = null;
+        }
+        _isFirebaseConnected = false;
     }
 
     // ============ TRAFFIC ALERTS LISTENER ============
@@ -1446,7 +1559,12 @@ const RadarModule = (() => {
                 }
 
                 // Abrir automáticamente la ventana emergente compacta solo si el usuario no la cerró antes con la "X"
-                setTimeout(() => {
+                if (_alertPopupTimers.has(id)) {
+                    clearTimeout(_alertPopupTimers.get(id));
+                }
+                const tId = setTimeout(() => {
+                    _alertPopupTimers.delete(id);
+                    if (!_isOpen || !_map) return;
                     if (_alertMarkers[id] && !_isAlertPopupDismissed(id)) {
                         _alertMarkers[id].openPopup();
                     }
@@ -1458,6 +1576,7 @@ const RadarModule = (() => {
                         RadarModule.playAudio(effectiveAudioUrl, 'play-btn-' + id);
                     }
                 }, 500);
+                _alertPopupTimers.set(id, tId);
             }
         }
     }
@@ -1755,12 +1874,28 @@ const RadarModule = (() => {
         }
     }
 
-    function showRadarWarning(message, type = 'danger') {
+    function showRadarWarning(message, type = 'danger', dedupKey = null) {
         const container = document.getElementById('radarWarningContainer');
         if (!container) return;
 
+        // Deduplicar alertas por conductor/evento para que nunca se apile dos veces el mismo driver
+        if (dedupKey) {
+            const existing = container.querySelector(`[data-dedup-key="${CSS.escape ? CSS.escape(dedupKey) : dedupKey}"]`);
+            if (existing) {
+                const msgSpan = existing.querySelector('.radar-warning-text');
+                if (msgSpan) msgSpan.textContent = message;
+                return;
+            }
+        }
+
+        // Limitar máximo 3 alertas simultáneas para no tapar el mapa
+        while (container.children.length >= 3) {
+            try { container.firstElementChild.remove(); } catch (_) { break; }
+        }
+
         const toast = document.createElement('div');
         toast.className = `radar-warning-toast ${type}`;
+        if (dedupKey) toast.setAttribute('data-dedup-key', dedupKey);
         toast.style.cssText = `
             background: rgba(0, 0, 0, 0.22);
             backdrop-filter: blur(4px);
@@ -1787,7 +1922,7 @@ const RadarModule = (() => {
         toast.innerHTML = `
             <div style="display:flex; align-items:center; gap:6px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
                 <span>${type === 'danger' ? '🚨' : '⚠️'}</span>
-                <span style="overflow:hidden; text-overflow:ellipsis;">${message}</span>
+                <span class="radar-warning-text" style="overflow:hidden; text-overflow:ellipsis;">${message}</span>
             </div>
             <button onclick="this.parentElement.remove()" style="background:rgba(0,0,0,0.28); border:1px solid rgba(255,255,255,0.3); border-radius:50%; width:22px; height:22px; color:white; font-size:0.78rem; cursor:pointer; padding:0; display:flex; align-items:center; justify-content:center; flex-shrink:0;">✕</button>
         `;
