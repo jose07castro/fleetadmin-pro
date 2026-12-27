@@ -186,6 +186,8 @@ const GPSModule = (() => {
     let _fleetCanonicalMap = {}; // alias (id/globalId/uniqueName) -> canonicalKey
     let _isZooming = false;
     let _zoomResetTimer = null;
+    let _hasUserInteracted = false;
+    let _hasInitialCenterApplied = false;
 
     let _HTMLMapMarkerClass = null;
     function _getHTMLMapMarkerClass() {
@@ -232,6 +234,18 @@ const GPSModule = (() => {
             layerId: _mapStyle
         });
         FleetMapEngine.updateSwitcherButton('gpsMapStyleBtn', _mapStyle);
+
+        _hasUserInteracted = false;
+        _hasInitialCenterApplied = false;
+        const _markGpsUserInteracted = (ev) => {
+            if (!ev || ev.originalEvent) {
+                _hasUserInteracted = true;
+                _hasInitialCenterApplied = true;
+            }
+        };
+        map.on('dragstart', _markGpsUserInteracted);
+        map.on('zoomstart', _markGpsUserInteracted);
+        map.on('movestart', _markGpsUserInteracted);
 
         map.on('zoomend', () => {
             _isZooming = true;
@@ -460,8 +474,10 @@ const GPSModule = (() => {
                     const html = _renderOwnMarkerHtml(heading, isNight);
                     userMarker = new MarkerClass(latlng, html, null, 22, 40);
                     userMarker.setMap(map);
-                    
-                    map.panTo(latlng);
+                    if (!_hasUserInteracted && !_hasInitialCenterApplied) {
+                        _hasInitialCenterApplied = true;
+                        map.panTo(latlng);
+                    }
                 } else {
                     const heading = pos.coords.heading || 0;
                     const hours = new Date().getHours();
@@ -507,11 +523,13 @@ const GPSModule = (() => {
                     const MarkerClass = _getHTMLMapMarkerClass();
                     userMarker = new MarkerClass(latlng, _renderOwnMarkerHtml(heading, isNight), null, 22, 40);
                     userMarker.setMap(map);
-                    map.panTo(latlng);
+                    if (!_hasUserInteracted && !_hasInitialCenterApplied) {
+                        _hasInitialCenterApplied = true;
+                        map.panTo(latlng);
+                    }
                 } else {
                     userMarker.setPosition(latlng);
                     userMarker.setHtml(_renderOwnMarkerHtml(heading, isNight));
-                    map.panTo(latlng);
                 }
             }
         });
@@ -1273,10 +1291,13 @@ const GPSModule = (() => {
                 marker.setMap(map);
                 markers[id] = marker;
 
-                // Auto-enfocar mapa y abrir popup solo si el usuario no cerró antes esta alerta con "X"
+                // Auto-enfocar alerta solo si el usuario no tomó control manual de la cámara
                 if (map && !_isDismissed(id)) {
-                    map.panTo(latlng);
-                    map.setZoom(14);
+                    if (!_hasUserInteracted && !_hasInitialCenterApplied) {
+                        _hasInitialCenterApplied = true;
+                        map.panTo(latlng);
+                        map.setZoom(14);
+                    }
                     setTimeout(() => {
                         if (markers[id] && !_isDismissed(id)) {
                             markers[id].openPopup();
@@ -1495,6 +1516,8 @@ const GPSModule = (() => {
         _activeShiftVehicleByDriver = {};
         _myActiveVehicleId = null;
         _lastOwnState = null;
+        _hasUserInteracted = false;
+        _hasInitialCenterApplied = false;
         _hasActiveShiftsLoaded = false;
         _hasReceivedFirebasePosition = false;
         _lastPositionsSnapshot = null;

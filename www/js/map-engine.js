@@ -305,6 +305,10 @@ const FleetMapEngine = (() => {
             center: [Number(tuple[1]), Number(tuple[0])], // MapLibre usa [lng, lat]
             zoom: initialZoom,
             attributionControl: options.attributionControl !== undefined ? options.attributionControl : false,
+            scrollZoom: options.scrollZoom !== undefined ? options.scrollZoom : true,
+            dragPan: options.dragPan !== undefined ? options.dragPan : true,
+            touchZoomRotate: options.touchZoomRotate !== undefined ? options.touchZoomRotate : true,
+            doubleClickZoom: options.doubleClickZoom !== undefined ? options.doubleClickZoom : true,
             pitchWithRotate: false,
             dragRotate: false
         });

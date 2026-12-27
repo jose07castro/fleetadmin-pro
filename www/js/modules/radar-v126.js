@@ -81,6 +81,7 @@ const RadarModule = (() => {
         _isOpen = true;
         _mapOpenedAtMs = Date.now();
         _hasUserPanned = false;
+        _hasInitialFitApplied = false;
         _driverStatusCache = {};
         _isProcessingSnapshot = false;
         _queuedPositionsSnapshot = undefined;
@@ -121,6 +122,10 @@ const RadarModule = (() => {
                 <button id="radarZoomOutBtn" onclick="RadarModule.zoomOut()" title="Alejar mapa (-)" 
                     style="background: #1e293b; color: #f8fafc; border: 1px solid rgba(255,255,255,0.25); border-radius: 8px; width: 40px; height: 40px; font-size: 22px; font-weight: bold; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 4px 10px rgba(0,0,0,0.5); user-select: none;">
                     −
+                </button>
+                <button id="radarRecenterBtn" onclick="RadarModule.recenterFleet()" title="Centrar en toda la flota"
+                    style="background: #1e293b; color: #38bdf8; border: 1px solid rgba(56,189,248,0.45); border-radius: 8px; width: 40px; height: 40px; font-size: 18px; font-weight: bold; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 4px 10px rgba(0,0,0,0.5); user-select: none;">
+                    🎯
                 </button>
             </div>
             <div class="radar-legend" id="radarLegend">
@@ -219,6 +224,7 @@ const RadarModule = (() => {
             _isProcessingSnapshot = false;
             _queuedPositionsSnapshot = undefined;
             _hasUserPanned = false;
+            _hasInitialFitApplied = false;
             _isZooming = false;
             _driverStatusCache = {};
 
@@ -275,6 +281,17 @@ const RadarModule = (() => {
             layerId: _mapStyle
         });
         FleetMapEngine.updateSwitcherButton('radarMapStyleBtn', _mapStyle);
+
+        // Desactivar cualquier encuadre automático apenas el usuario interactúa manualmente con el mapa
+        const markUserInteracted = (ev) => {
+            if (!ev || ev.originalEvent) {
+                _hasUserPanned = true;
+                _hasInitialFitApplied = true;
+            }
+        };
+        _map.on('dragstart', markUserInteracted);
+        _map.on('zoomstart', markUserInteracted);
+        _map.on('movestart', markUserInteracted);
 
         // Evitar deriva visual de marcadores al cambiar el nivel de zoom y recalcular colisión de etiquetas
         _map.on('zoomend', () => {
@@ -1206,8 +1223,8 @@ const RadarModule = (() => {
             _setStatus('idle', 'Sin choferes activos');
         }
 
-        if (activeCount > 0 && !_hasUserPanned) {
-            _fitBounds();
+        if (activeCount > 0 && !_hasInitialFitApplied && !_hasUserPanned) {
+            _fitBounds(false);
         }
     }
 
@@ -1275,10 +1292,20 @@ const RadarModule = (() => {
     }
 
     let _hasUserPanned = false;
+    let _hasInitialFitApplied = false;
 
-    function _fitBounds() {
-        const positions = Object.values(_markers).map(m => m.getPosition());
+    function _fitBounds(forceManual = false) {
+        if (!_map) return;
+        if (!forceManual && (_hasInitialFitApplied || _hasUserPanned)) return;
+        const positions = Object.values(_markers).map(m => m.getPosition()).filter(Boolean);
         if (positions.length === 0) return;
+
+        // Marcar encuadre inicial de forma SINCRÓNICA (nunca depender de un setTimeout que se reinicia con Firebase)
+        _hasInitialFitApplied = true;
+        if (!forceManual) {
+            _hasUserPanned = true;
+        }
+        if (_fitBoundsTimer) { clearTimeout(_fitBoundsTimer); _fitBoundsTimer = null; }
 
         if (positions.length === 1) {
             _map.setView([positions[0].lat(), positions[0].lng()], 15);
@@ -1286,10 +1313,10 @@ const RadarModule = (() => {
             const bounds = FleetMapEngine.createLatLngBounds(positions);
             _map.fitBounds(bounds, { padding: [40, 40], maxZoom: 16 });
         }
+    }
 
-        // After first auto-fit, don't auto-fit again (let user pan freely)
-        if (_fitBoundsTimer) clearTimeout(_fitBoundsTimer);
-        _fitBoundsTimer = setTimeout(() => { _fitBoundsTimer = null; _hasUserPanned = true; }, 2000);
+    function recenterFleet() {
+        _fitBounds(true);
     }
 
     function _stopFirebaseListener() {
@@ -1552,8 +1579,9 @@ const RadarModule = (() => {
 
             const alreadyDismissed = _isAlertPopupDismissed(id);
             if (!alreadyDismissed) {
-                // Auto-enfocar el mapa en la nueva alerta con una animación suave
-                if (_map) {
+                // Solo auto-enfocar una alerta si el usuario todavía no tomó control manual de la cámara
+                if (_map && !_hasUserPanned && !_hasInitialFitApplied) {
+                    _hasInitialFitApplied = true;
                     _map.panTo(latlng);
                     _map.setZoom(14);
                 }
@@ -2241,12 +2269,16 @@ const RadarModule = (() => {
     }
 
     function zoomIn() {
+        _hasUserPanned = true;
+        _hasInitialFitApplied = true;
         if (_map) {
             _map.setZoom((_map.getZoom() || 13) + 1);
         }
     }
 
     function zoomOut() {
+        _hasUserPanned = true;
+        _hasInitialFitApplied = true;
         if (_map) {
             _map.setZoom((_map.getZoom() || 13) - 1);
         }
@@ -2255,7 +2287,7 @@ const RadarModule = (() => {
     // ============ PUBLIC API ============
 
     return {
-        renderDashboardButton, open, close, confirmAlert, dismissAlert, toggleVoice, toggleMapStyle, toggleCameras, playAudio, testAlerts, zoomIn, zoomOut, loadTrafficAlerts: _loadTrafficAlerts,
+        renderDashboardButton, open, close, confirmAlert, dismissAlert, toggleVoice, toggleMapStyle, toggleCameras, playAudio, testAlerts, zoomIn, zoomOut, recenterFleet, loadTrafficAlerts: _loadTrafficAlerts,
         processRadarProximityAndSpeed, radarTrackingState, calculateDistanceFromCurrentLocation,
         _debug: {
             processPositionsSnapshot: _processPositionsSnapshot,
