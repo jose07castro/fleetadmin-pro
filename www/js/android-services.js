@@ -155,6 +155,14 @@ const AndroidServices = (() => {
         _nativeGPSActive = false;
         setShiftActive(false);
 
+        // Detener audio/TTS residual antes de apagar el servicio
+        try { stopAudio(); } catch (e) {}
+        try {
+            if (typeof window !== 'undefined' && window.speechSynthesis && typeof window.speechSynthesis.cancel === 'function') {
+                window.speechSynthesis.cancel();
+            }
+        } catch (e) {}
+
         if (isNativeAndroid()) {
             // ── CAPA 1: Detener el Service Java ──
             if (_hasNativeBridge()) {

@@ -1,5 +1,5 @@
 // Service Worker para FleetAdmin Pro - Soporte offline
-const CACHE_NAME = 'fleetadmin-pro-v281';
+const CACHE_NAME = 'fleetadmin-pro-v282';
 const ASSETS = [
     './',
     './index.html?v=281',

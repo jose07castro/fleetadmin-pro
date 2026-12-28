@@ -173,17 +173,25 @@ const Auth = (() => {
     // =============================================
     // Logout — Limpieza completa de las 3 capas
     // =============================================
-    function logout() {
+    function logout(options = {}) {
         // Guardia de turno activo: un chofer en turno IN_PROGRESS no puede desloguearse
-        if (typeof App !== 'undefined' && typeof App.isDriverShiftLocked === 'function' && App.isDriverShiftLocked()) {
+        if (!options.forceClearStaleShift && typeof App !== 'undefined' && typeof App.isDriverShiftLocked === 'function' && App.isDriverShiftLocked()) {
             if (typeof App.showShiftExitBlockedModal === 'function') App.showShiftExitBlockedModal();
             return;
         }
 
         // Detener el Foreground Service de rastreo GPS en Android antes de limpiar nada
-        if (typeof AndroidServices !== 'undefined' && typeof AndroidServices.disableForegroundService === 'function') {
+        if (!options.skipNativeStop && typeof AndroidServices !== 'undefined' && typeof AndroidServices.disableForegroundService === 'function') {
             try { AndroidServices.disableForegroundService(); } catch (e) { console.warn('Error desactivando foreground service:', e); }
         }
+
+        // Limpiar flags residuales de turno local para evitar bloqueos al volver a iniciar sesión
+        try {
+            localStorage.removeItem('active_shift_id');
+            localStorage.setItem('active_shift_state', 'false');
+            localStorage.setItem('active_shift_status', 'FINALIZADO_TURNO');
+            localStorage.setItem('is_shift_active', 'false');
+        } catch (_) {}
 
         // 🔔 Limpiar FCM token antes de borrar datos del usuario
         if (typeof FCM !== 'undefined') {

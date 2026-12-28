@@ -883,6 +883,7 @@ const GPSPermissions = (() => {
 
     let _copilotWatchId = null;
     let _copilotIntervalId = null;
+    let _copilotRetryTimer = null;
     let _lastCopilotFixTime = 0;
 
     function _onCopilotPosition(pos) {
@@ -907,7 +908,11 @@ const GPSPermissions = (() => {
     function _startUniversalCopilot() {
         if (typeof CopilotModule === 'undefined') {
             console.warn('📡 [COPILOTO-UNIVERSAL] CopilotModule aún no cargado, reintentando en 1.5s...');
-            setTimeout(_startUniversalCopilot, 1500);
+            if (_copilotRetryTimer) clearTimeout(_copilotRetryTimer);
+            _copilotRetryTimer = setTimeout(() => {
+                _copilotRetryTimer = null;
+                _startUniversalCopilot();
+            }, 1500);
             return;
         }
 
@@ -1014,6 +1019,58 @@ const GPSPermissions = (() => {
         }
     }
 
+    function stopAllTracking() {
+        console.log('⏹️ GPSPerms: stopAllTracking() ejecutado — deteniendo watchers, intervalos, worker y wakeLock');
+        _persistentTrackingActive = false;
+
+        if (_persistentInterval) {
+            clearInterval(_persistentInterval);
+            _persistentInterval = null;
+        }
+        if (_copilotIntervalId) {
+            clearInterval(_copilotIntervalId);
+            _copilotIntervalId = null;
+        }
+        if (_copilotRetryTimer) {
+            clearTimeout(_copilotRetryTimer);
+            _copilotRetryTimer = null;
+        }
+        if (_keepAliveWorker) {
+            try { _keepAliveWorker.postMessage('stop'); } catch (_) {}
+            try { _keepAliveWorker.terminate(); } catch (_) {}
+            _keepAliveWorker = null;
+        }
+        if (_persistentWatchId !== null) {
+            if (typeof Capacitor !== 'undefined' && Capacitor.Plugins && Capacitor.Plugins.BackgroundGeolocation && typeof _persistentWatchId === 'string') {
+                try { Capacitor.Plugins.BackgroundGeolocation.removeWatcher({ id: _persistentWatchId }); } catch (_) {}
+            } else if (typeof navigator !== 'undefined' && navigator.geolocation) {
+                try { navigator.geolocation.clearWatch(_persistentWatchId); } catch (_) {}
+            }
+            _persistentWatchId = null;
+        }
+        if (_copilotWatchId !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+            try { navigator.geolocation.clearWatch(_copilotWatchId); } catch (_) {}
+            _copilotWatchId = null;
+        }
+        if (_wakeLock) {
+            try { _wakeLock.release(); } catch (_) {}
+            _wakeLock = null;
+        }
+        if (typeof cordova !== 'undefined' && cordova.plugins && cordova.plugins.backgroundMode) {
+            try { cordova.plugins.backgroundMode.disable(); } catch (_) {}
+        }
+        if (typeof Capacitor !== 'undefined' && Capacitor.Plugins && Capacitor.Plugins.BackgroundMode) {
+            try { Capacitor.Plugins.BackgroundMode.disable(); } catch (_) {}
+        }
+        if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
+            try {
+                navigator.serviceWorker.ready.then(reg => {
+                    reg.getNotifications({ tag: 'gps-tracking-fg' }).then(list => list.forEach(n => n.close())).catch(() => {});
+                }).catch(() => {});
+            } catch (_) {}
+        }
+    }
+
     // ============ PUBLIC API ============
 
     return {
@@ -1021,6 +1078,8 @@ const GPSPermissions = (() => {
         requestWithDialog,
         initForDriver,
         initCopilotForAll,
+        stopAllTracking,
+        stopCopilotTracking: stopAllTracking,
         getState: () => _permissionState,
         showBackgroundLocationRequestDialog,
         acceptBackgroundLocationRequest,

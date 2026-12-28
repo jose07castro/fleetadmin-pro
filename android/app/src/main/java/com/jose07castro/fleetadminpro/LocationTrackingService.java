@@ -617,7 +617,8 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
         } catch (Exception ignored) {}
 
         // 🛡️ BLINDAJE ANTI-MUERTE EN TURNO: Si el turno sigue activo cuando el sistema o el usuario
-        // intenta matar el servicio, programar resurrección inmediata en 3 segundos vía AlarmManager
+        // intenta matar el servicio, programar resurrección inmediata en 3 segundos vía AlarmManager.
+        // Si NO hay turno activo, quitar explícitamente la notificación fija para no dejar procesos visibles.
         try {
             SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
             boolean shiftStillActive = isShiftActive || prefs.getBoolean("is_shift_active", false);
@@ -631,9 +632,23 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
                     stopData.put("last_service_stop_reason", "service_destroyed_in_shift");
                     dbRef.child(savedUserId).updateChildren(stopData);
                 }
+            } else {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        stopForeground(STOP_FOREGROUND_REMOVE);
+                    } else {
+                        stopForeground(true);
+                    }
+                } catch (Exception ignored) {}
+                try {
+                    NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                    if (nm != null) {
+                        nm.cancel(NOTIFICATION_ID);
+                    }
+                } catch (Exception ignored) {}
             }
         } catch (Exception e) {
-            Log.e(TAG, "Error en resurrección de onDestroy: " + e.getMessage());
+            Log.e(TAG, "Error en resurrección/cierre de onDestroy: " + e.getMessage());
         }
 
         super.onDestroy();
@@ -2341,7 +2356,12 @@ public class LocationTrackingService extends Service implements TextToSpeech.OnI
         String savedRole = "driver";
         if (ctx != null) {
             SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-            prefs.edit().putBoolean("is_shift_active", active).apply();
+            SharedPreferences.Editor editor = prefs.edit().putBoolean("is_shift_active", active);
+            if (!active) {
+                editor.commit();
+            } else {
+                editor.apply();
+            }
             savedRole = prefs.getString("userRole", "driver");
             if (active) {
                 scheduleKeepAliveAlarmStatic(ctx, 60000L);

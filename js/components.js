@@ -36,7 +36,7 @@ const Components = (() => {
     function renderActiveShiftAdminBanner() {
         if (typeof Auth === 'undefined' || !Auth.isLoggedIn() || !Auth.hasAdminCapability()) return '';
         if (Auth.getActiveView() !== 'admin') return '';
-        const hasShift = localStorage.getItem('active_shift_state') === 'true' || Boolean(localStorage.getItem('active_shift_id'));
+        const hasShift = _isDriverShiftExitLocked('driver');
         if (!hasShift) return '';
 
         return `
@@ -58,7 +58,12 @@ const Components = (() => {
         if (typeof App !== 'undefined' && typeof App.isDriverShiftLocked === 'function') {
             return App.isDriverShiftLocked();
         }
-        return localStorage.getItem('active_shift_state') === 'true' || Boolean(localStorage.getItem('active_shift_id'));
+        const state = localStorage.getItem('active_shift_state');
+        const status = localStorage.getItem('active_shift_status');
+        if (state === 'false' || status === 'FINALIZADO_TURNO') return false;
+        const shiftId = localStorage.getItem('active_shift_id');
+        const hasValidId = Boolean(shiftId && shiftId !== 'null' && shiftId !== 'undefined' && String(shiftId).trim() !== '');
+        return state === 'true' || hasValidId;
     }
 
     // --- Sidebar de navegación ---

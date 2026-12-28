@@ -623,16 +623,7 @@ const ShiftsModule = (() => {
 
                     if (confirmedClosed) {
                         console.log('🔄 Turno confirmado como finalizado en servidor. Limpiando localStorage.');
-                        localStorage.removeItem('active_shift_id');
-                        localStorage.removeItem('active_shift_state');
-                        localStorage.setItem('active_shift_status', 'FINALIZADO_TURNO');
-                        if (typeof App !== 'undefined' && typeof App.stopShiftHeartbeat === 'function') {
-                            App.stopShiftHeartbeat();
-                        }
-                        if (typeof AndroidServices !== 'undefined') {
-                            AndroidServices.enableForegroundService(null, 'Modo Copiloto (Alertas activas)');
-                            if (typeof AndroidServices.setShiftActive === 'function') AndroidServices.setShiftActive(false);
-                        }
+                        _cleanupAfterShiftEnded();
                         if (typeof Components !== 'undefined') {
                             Components.showToast('Tu turno fue finalizado por el administrador.', 'info');
                         }
@@ -1660,21 +1651,8 @@ const ShiftsModule = (() => {
             shift.shiftState = 'FINALIZADO_TURNO';
             await DB.put('shifts', shift);
 
-            // Detener heartbeat de turno activo y liberar bloqueo de salida
-            if (typeof App !== 'undefined' && typeof App.stopShiftHeartbeat === 'function') {
-                App.stopShiftHeartbeat();
-            }
-
-            // Eliminar de LocalStorage (Finalización) y actualizar Foreground Service
-            try {
-                localStorage.removeItem('active_shift_id');
-                localStorage.setItem('active_shift_state', 'false');
-                localStorage.setItem('active_shift_status', 'FINALIZADO_TURNO');
-                if (typeof AndroidServices !== 'undefined') {
-                    if (typeof AndroidServices.setShiftActive === 'function') AndroidServices.setShiftActive(false);
-                    AndroidServices.enableForegroundService(null, 'Modo Copiloto (Alertas activas)');
-                }
-            } catch (lsErr) { }
+            // Detener heartbeat, watchers GPS, audios/TTS y servicio nativo; liberar bloqueo de salida
+            _cleanupAfterShiftEnded();
 
             // Registrar evento formal FINALIZADO_TURNO en Firebase RTDB (en todos los alias u.id / globalId)
             // para que el panel de administración reconozca el cierre formal y nunca marque DESCONEXION_IRREGULAR
@@ -1786,9 +1764,65 @@ const ShiftsModule = (() => {
         }
     }
 
+    function stopTimer() {
+        if (shiftTimer) {
+            clearInterval(shiftTimer);
+            shiftTimer = null;
+        }
+    }
+
+    function _cleanupAfterShiftEnded() {
+        stopTimer();
+        _activeShiftId = null;
+        _activeVehicleId = null;
+        _activeVehicleName = '';
+
+        try {
+            localStorage.removeItem('active_shift_id');
+            localStorage.setItem('active_shift_state', 'false');
+            localStorage.setItem('active_shift_status', 'FINALIZADO_TURNO');
+            localStorage.setItem('is_shift_active', 'false');
+        } catch (_) {}
+
+        try {
+            if (typeof App !== 'undefined') {
+                if (typeof App.stopShiftHeartbeat === 'function') App.stopShiftHeartbeat();
+                if (typeof App.stopRemoteShiftWatcher === 'function') App.stopRemoteShiftWatcher();
+            }
+        } catch (_) {}
+
+        try {
+            if (typeof GPSPermissions !== 'undefined' && typeof GPSPermissions.stopAllTracking === 'function') {
+                GPSPermissions.stopAllTracking();
+            }
+        } catch (_) {}
+
+        try {
+            if (typeof CopilotModule !== 'undefined' && typeof CopilotModule.stopAudio === 'function') {
+                CopilotModule.stopAudio();
+            }
+            if (typeof window !== 'undefined' && window.speechSynthesis && typeof window.speechSynthesis.cancel === 'function') {
+                window.speechSynthesis.cancel();
+            }
+        } catch (_) {}
+
+        try {
+            if (typeof AndroidServices !== 'undefined') {
+                if (typeof AndroidServices.setShiftActive === 'function') AndroidServices.setShiftActive(false);
+                if (typeof AndroidServices.disableForegroundService === 'function') {
+                    AndroidServices.disableForegroundService();
+                }
+            }
+        } catch (_) {}
+
+        try {
+            document.body.style.overflow = '';
+        } catch (_) {}
+    }
+
     // Timer de actualización en tiempo real
     function startTimer(shift) {
-        if (shiftTimer) clearInterval(shiftTimer);
+        stopTimer();
 
         const startTime = new Date(shift.startTime).getTime();
         const extensionMs = (shift.extendedHours || 0) * 60 * 60 * 1000;
@@ -2860,7 +2894,7 @@ const ShiftsModule = (() => {
         openAdminCloseShiftModal, onAdminCloseShiftInputChange, toggleAdminCloseOilFields, submitAdminCloseShift,
         onStartShiftInputChange, onEndShiftInputChange, recalculateVehicleOdometer, syncVehicleOdometersInDom,
         getActiveShiftData: () => ({ shiftId: _activeShiftId, vehicleId: _activeVehicleId, vehicleName: _activeVehicleName }),
-        checkActiveShift, hydrateActiveShift, extendActiveShift, dismissBatteryBanner,
+        checkActiveShift, hydrateActiveShift, extendActiveShift, dismissBatteryBanner, stopTimer,
         openSpeedAudit, closeSpeedAuditModal, focusSpeedAuditEvent,
         _debug: {
             isAdminOrOwnerAccount: _isAdminOrOwnerAccount,

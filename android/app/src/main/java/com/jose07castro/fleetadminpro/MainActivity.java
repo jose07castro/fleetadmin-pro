@@ -139,10 +139,37 @@ public class MainActivity extends BridgeActivity {
         long now = System.currentTimeMillis();
         if (now - lastNativeBackTapMs <= 2000L) {
             lastNativeBackTapMs = 0L;
-            finish();
+            finishAppCleanly();
         } else {
             lastNativeBackTapMs = now;
             android.widget.Toast.makeText(this, "Presioná atrás nuevamente para salir", android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void finishAppCleanly() {
+        try {
+            if (!isDriverShiftExitLocked()) {
+                LocationTrackingService.isShiftActive = false;
+                LocationTrackingService.cancelKeepAliveAlarmStatic(this);
+                SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                prefs.edit()
+                    .remove("userId")
+                    .putBoolean("is_shift_active", false)
+                    .commit();
+                Intent serviceIntent = new Intent(this, LocationTrackingService.class);
+                stopService(serviceIntent);
+                android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    nm.cancel(7001); // LocationTrackingService.NOTIFICATION_ID
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "⚠️ Error limpiando servicio al cerrar app:", e);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            finishAndRemoveTask();
+        } else {
+            finish();
         }
     }
 
@@ -557,16 +584,26 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void stopTracking() {
             Log.i(TAG, "📱 JS → stopTracking()");
+            // Desactivar flags síncronamente ANTES de stopService() para evitar resurrección en onDestroy()
+            LocationTrackingService.isShiftActive = false;
             LocationTrackingService.cancelKeepAliveAlarmStatic(MainActivity.this);
+            try {
+                SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                prefs.edit()
+                    .remove("userId")
+                    .putBoolean("is_shift_active", false)
+                    .commit();
+            } catch (Exception e) {
+                Log.w(TAG, "⚠️ Error limpiando SharedPreferences en stopTracking: " + e.getMessage());
+            }
             Intent serviceIntent = new Intent(MainActivity.this, LocationTrackingService.class);
             stopService(serviceIntent);
-            
-            // Limpiar sesión de rastreo preservando flags de configuración (ej. battery_exemption_configured)
-            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-            prefs.edit()
-                .remove("userId")
-                .putBoolean("is_shift_active", false)
-                .apply();
+            try {
+                android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    nm.cancel(7001); // LocationTrackingService.NOTIFICATION_ID
+                }
+            } catch (Exception ignored) {}
         }
 
         @JavascriptInterface
@@ -1160,8 +1197,8 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void exitApp() {
-            Log.i(TAG, "🚪 [BACK-NAV] exitApp() confirmado por doble toque en Panel Principal");
-            runOnUiThread(() -> finish());
+            Log.i(TAG, "🚪 [BACK-NAV] exitApp() confirmado");
+            runOnUiThread(() -> finishAppCleanly());
         }
 
     }
