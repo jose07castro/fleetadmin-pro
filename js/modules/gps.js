@@ -906,38 +906,34 @@ const GPSModule = (() => {
                 continue;
             }
 
-            const isOwnerView = typeof Auth !== 'undefined' && Auth.isOwner();
             const gpsServerNow = Date.now() + (Number(window._gpsServerTimeOffsetMs) || 0);
             const gpsAgeServerMs = updateTime > 0 ? Math.max(0, gpsServerNow - updateTime) : Number.MAX_SAFE_INTEGER;
             const gpsGraceElapsed = (Date.now() - (window._gpsMountedAtMs || 0)) >= 10000;
-            const isIrregular = data.status === 'DESCONEXION_IRREGULAR' ||
-                (gpsGraceElapsed && isInRealShift && data.shift_status === 'IN_PROGRESS' && updateTime > 0 && gpsAgeServerMs > 3 * 60 * 1000);
-            if (isOwnerView && gpsGraceElapsed && isIrregular && data.status !== 'DESCONEXION_IRREGULAR' && gpsAgeServerMs > 210 * 1000 && typeof firebase !== 'undefined' && firebase.database) {
-                firebase.database().ref(`driver_positions/${entry.rawKey}`).update({
-                    status: 'DESCONEXION_IRREGULAR',
-                    shift_status: 'DESCONEXION_IRREGULAR',
-                    last_heartbeat_gap: gpsAgeServerMs
-                }).catch(() => {});
-            }
+            const isInactiveStale = isInRealShift && updateTime > 0 && gpsAgeServerMs > 2 * 3600 * 1000;
+            const isSignalWarn = gpsGraceElapsed && isInRealShift && updateTime > 0 && gpsAgeServerMs > 6 * 60 * 1000 && !isInactiveStale;
+            const isIrregular = false; // Reemplazado por estados graduados: sin_senal (6m-2h) e inactivo_sin_cerrar (+2h)
+            const inactiveHrs = Math.max(1, Math.floor(gpsAgeServerMs / 3600000));
 
             activeKeys.add(canonicalKey);
 
             const latlng = [lat, lng];
             const heading = data.heading || 0;
-            const speed = isIrregular ? 0 : (parseFloat(data.speed) || 0);
-            const speedText = isIrregular
-                ? '🚨 DESC. IRREGULAR'
-                : (isInRealShift
-                    ? (speed > 3 ? `EN TURNO · ${Math.round(speed)} km/h` : 'EN TURNO')
-                    : (speed > 3 ? `COPILOTO · ${Math.round(speed)} km/h` : 'COPILOTO'));
+            const speed = (isInactiveStale || isSignalWarn) ? 0 : (parseFloat(data.speed) || 0);
+            const speedText = isInactiveStale
+                ? `⚪ INACTIVO +${inactiveHrs}h`
+                : (isSignalWarn
+                    ? '🟠 SIN SEÑAL'
+                    : (isInRealShift
+                        ? (speed > 3 ? `EN TURNO · ${Math.round(speed)} km/h` : 'EN TURNO')
+                        : (speed > 3 ? `COPILOTO · ${Math.round(speed)} km/h` : 'COPILOTO')));
             const firstName = driverName ? driverName.split(' ')[0] : 'Chofer';
             const hours = new Date().getHours();
             const isNight = hours >= 19 || hours < 7;
             const safeKey = canonicalKey.replace(/[^a-zA-Z0-9]/g, '_').substring(0, 16);
-            const borderCol = isIrregular ? 'rgba(239, 68, 68, 0.95)' : (isInRealShift ? 'rgba(16, 185, 129, 0.85)' : 'rgba(56, 189, 248, 0.85)');
-            const bgCol = isIrregular ? 'rgba(153, 27, 27, 0.96)' : 'rgba(15, 23, 42, 0.92)';
-            const dotCol = isIrregular ? '#ef4444' : (isInRealShift ? '#10b981' : '#38bdf8');
-            const subCol = isIrregular ? '#fecaca' : (isInRealShift ? '#6ee7b7' : '#7dd3fc');
+            const borderCol = isInactiveStale ? 'rgba(148, 163, 184, 0.85)' : (isSignalWarn ? 'rgba(245, 158, 11, 0.92)' : (isInRealShift ? 'rgba(16, 185, 129, 0.85)' : 'rgba(56, 189, 248, 0.85)'));
+            const bgCol = isInactiveStale ? 'rgba(51, 65, 85, 0.94)' : (isSignalWarn ? 'rgba(120, 53, 15, 0.92)' : 'rgba(15, 23, 42, 0.92)');
+            const dotCol = isInactiveStale ? '#94a3b8' : (isSignalWarn ? '#f59e0b' : (isInRealShift ? '#10b981' : '#38bdf8'));
+            const subCol = isInactiveStale ? '#cbd5e1' : (isSignalWarn ? '#fde68a' : (isInRealShift ? '#6ee7b7' : '#7dd3fc'));
 
             // Color real del vehículo (solo rojo si tiene desconexión irregular)
             let rawCarColor = data.vehicleColor || data.carColor || '';
@@ -969,7 +965,7 @@ const GPSModule = (() => {
                     }
                 }
             }
-            const carTheme = isIrregular ? _resolveCarTheme('red', 'red') : _resolveCarTheme(rawCarColor, 'gray');
+            const carTheme = (isInactiveStale || isSignalWarn) ? _resolveCarTheme('gray', 'gray') : _resolveCarTheme(rawCarColor, 'gray');
             const carSvgHtml = _buildCarSvgHtml(heading, carTheme, isNight, `fleet_${safeKey}`);
 
             const html = `
@@ -1008,8 +1004,13 @@ const GPSModule = (() => {
                     </div>
                     <div style="display: flex; justify-content: space-between; font-size: 12px; margin-top: 4px;">
                         <span style="color: #64748b;">Estado:</span>
-                        <span style="font-weight: 700; color: ${isIrregular ? '#dc2626' : (isInRealShift ? '#10b981' : '#0284c7')};">${isIrregular ? '🚨 Desconexión Irregular (>3 min)' : (isInRealShift ? (speed > 3 ? '🟢 En Turno (En viaje)' : '🟢 En Turno (Detenido)') : '🛡️ Modo Copiloto (Sin turno iniciado)')}</span>
+                        <span style="font-weight: 700; color: ${isInactiveStale ? '#64748b' : (isSignalWarn ? '#d97706' : (isInRealShift ? '#10b981' : '#0284c7'))};">${isInactiveStale ? `⚪ Inactivo +${inactiveHrs}h — posible turno sin cerrar` : (isSignalWarn ? '🟠 Sin señal reciente (>6 min)' : (isInRealShift ? (speed > 3 ? '🟢 En Turno (En viaje)' : '🟢 En Turno (Detenido)') : '🛡️ Modo Copiloto (Sin turno iniciado)'))}</span>
                     </div>
+                    ${(isInactiveStale && typeof Auth !== 'undefined' && Auth.isOwner() && data.shiftId) ? `
+                    <div style="margin-top:8px;">
+                        <button type="button" onclick="if(typeof ShiftsModule!=='undefined'&&ShiftsModule.openAdminCloseShiftModal){ShiftsModule.openAdminCloseShiftModal('${data.shiftId}');}" style="width:100%; padding:6px 8px; border:none; border-radius:8px; background:#f59e0b; color:#0f172a; font-weight:800; font-size:11.5px; cursor:pointer;">🔒 Cerrar turno</button>
+                    </div>
+                    ` : ''}
                     ${data.battery ? `
                     <div style="display: flex; justify-content: space-between; font-size: 12px; margin-top: 4px;">
                         <span style="color: #64748b;">Batería:</span>
@@ -1034,7 +1035,7 @@ const GPSModule = (() => {
             _fleetDriverMeta[canonicalKey] = {
                 lat,
                 lng,
-                isMoving: speed > 3 && !isIrregular,
+                isMoving: speed > 3 && !isInactiveStale && !isSignalWarn,
                 isInRealShift
             };
         }

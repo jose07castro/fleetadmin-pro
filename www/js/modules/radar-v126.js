@@ -38,7 +38,9 @@ const RadarModule = (() => {
     let _resumeReconnectTimer = null;
     let _alertPopupTimers = new Map();
     let _driverStatusCache = {};
-    const DISCONNECT_GRACE_MS = 10000; // 10s gracia inicial al abrir mapa antes de alertar desconexión
+    const DISCONNECT_GRACE_MS = 10000; // 10s gracia inicial al abrir mapa antes de alertar
+    const SIGNAL_WARN_SECS = 6 * 60;   // 6 min sin señal -> aviso naranja moderado
+    const INACTIVE_SHIFT_SECS = 2 * 3600; // 2h sin señal -> gris neutro (posible turno sin cerrar)
 
     function _getServerNow() {
         return Date.now() + (Number(_serverTimeOffsetMs) || 0);
@@ -318,10 +320,10 @@ const RadarModule = (() => {
             speedText = 'OFFLINE';
         } else if (status === 'FINALIZADO_TURNO') {
             speedText = 'TURNO FIN';
-        } else if (status === 'DESCONEXION_IRREGULAR') {
-            speedText = '🚨 DESC. IRREGULAR';
-        } else if (status === 'suspicious_disconnect' || status === 'sin_senal' || status === 'offline') {
-            speedText = 'SIN SEÑAL';
+        } else if (status === 'inactivo_sin_cerrar') {
+            speedText = '⚪ INACTIVO';
+        } else if (status === 'DESCONEXION_IRREGULAR' || status === 'sin_senal' || status === 'suspicious_disconnect' || status === 'offline') {
+            speedText = '🟠 SIN SEÑAL';
         } else if (status === 'gps_desactivado') {
             speedText = 'GPS APAGADO';
         } else if (availability === 'disponible') {
@@ -354,7 +356,7 @@ const RadarModule = (() => {
             'bordo metalizado': { body: '#991b1b', side: '#450a0a', roof: '#b91c1c', glass: '#fca5a5' }
         };
 
-        const carColorKey = ((status === 'logout_voluntario' || status === 'FINALIZADO_TURNO') ? 'gray' : (status === 'DESCONEXION_IRREGULAR' ? 'red' : (carColor || 'gray'))).toLowerCase();
+        const carColorKey = ((status === 'logout_voluntario' || status === 'FINALIZADO_TURNO' || status === 'inactivo_sin_cerrar') ? 'gray' : (status === 'DESCONEXION_IRREGULAR' ? 'gray' : (carColor || 'gray'))).toLowerCase();
         const theme = colors[carColorKey] || colors['gray'];
         const isTaxi = carColorKey === 'taxi';
 
@@ -669,13 +671,14 @@ const RadarModule = (() => {
             return null;
         }
 
-        // Si el chofer está enviando GPS o Heartbeat fresco (últimos 95s), está conectado
-        const isFresh = timeAgoSecs <= 95;
+        // Si el chofer está enviando GPS o Heartbeat fresco (últimos 6 min = 360s), está conectado
+        const isFresh = timeAgoSecs <= SIGNAL_WARN_SECS;
         let effectiveStatus = rawStatus;
         const fbWriteKey = data._rawKey || driverId;
+        const inactiveHours = Math.max(1, Math.floor(timeAgoSecs / 3600));
 
-        // Auto-sanar choferes que volvieron a enviar latidos pero tenían estado de desconexión bloqueado
-        if (isFresh && (effectiveStatus === 'DESCONEXION_IRREGULAR' || effectiveStatus === 'suspicious_disconnect' || effectiveStatus === 'gps_desactivado' || effectiveStatus === 'sin_senal')) {
+        // Auto-sanar choferes que volvieron a enviar latidos o GPS dentro del margen saludable
+        if (isFresh && (effectiveStatus === 'DESCONEXION_IRREGULAR' || effectiveStatus === 'suspicious_disconnect' || effectiveStatus === 'gps_desactivado' || effectiveStatus === 'sin_senal' || effectiveStatus === 'inactivo_sin_cerrar')) {
             effectiveStatus = 'active';
             if (typeof firebaseDB !== 'undefined') {
                 firebaseDB.ref(`driver_positions/${fbWriteKey}`).update({
@@ -686,29 +689,26 @@ const RadarModule = (() => {
             }
         }
 
-        // DETECCIÓN DE DESCONEXIÓN IRREGULAR (> 3 minutos = 180s sin latidos, usando hora servidor + gracia inicial de 10s)
-        if (hasActiveShift && !isFormalShiftEnd && lastHeartbeatMs > 0 && timeAgoSecs > 180) {
-            if (graceElapsed) {
-                effectiveStatus = 'DESCONEXION_IRREGULAR';
-                // Solo persistir en Firebase si hay conexión confirmada al servidor, ya pasó la gracia y lleva > 210s reales
-                if (isOwnerOrAdmin && _isFirebaseConnected && timeAgoSecs > 210 && data.status !== 'DESCONEXION_IRREGULAR' && typeof firebaseDB !== 'undefined') {
-                    firebaseDB.ref(`driver_positions/${fbWriteKey}`).update({
-                        status: 'DESCONEXION_IRREGULAR',
-                        shift_status: 'DESCONEXION_IRREGULAR',
-                        last_heartbeat_gap: timeAgoSecs * 1000
-                    }).catch(() => {});
-                }
-            } else {
-                effectiveStatus = 'offline';
+        // Clasificación diferenciada de estados sin señal:
+        // - <= 6 min: activo/en línea
+        // - 6 min a 2h: sin_senal (naranja moderado)
+        // - > 2h: inactivo_sin_cerrar (gris neutro + botón rápido "Cerrar turno")
+        if (hasActiveShift && !isFormalShiftEnd && lastHeartbeatMs > 0) {
+            if (timeAgoSecs > INACTIVE_SHIFT_SECS) {
+                effectiveStatus = 'inactivo_sin_cerrar';
+            } else if (timeAgoSecs > SIGNAL_WARN_SECS) {
+                effectiveStatus = graceElapsed ? 'sin_senal' : 'offline';
             }
-        } else if (timeAgoSecs > 95 && effectiveStatus === 'active') {
+        } else if (timeAgoSecs > 120 && effectiveStatus === 'active') {
             effectiveStatus = 'offline';
         }
 
         let carMode = (speed > 5 && isFresh) ? 'moving' : 'stopped';
 
-        if (effectiveStatus === 'DESCONEXION_IRREGULAR') {
-            carMode = 'irregular';
+        if (effectiveStatus === 'inactivo_sin_cerrar') {
+            carMode = 'logout';
+        } else if (effectiveStatus === 'DESCONEXION_IRREGULAR' || effectiveStatus === 'sin_senal') {
+            carMode = 'offline';
         } else if (effectiveStatus === 'FINALIZADO_TURNO' || effectiveStatus === 'logout_voluntario') {
             carMode = 'logout';
         } else if (effectiveStatus === 'app_killed') {
@@ -739,15 +739,18 @@ const RadarModule = (() => {
         let shiftStatusText = shift ? (carMode === 'offline' ? `En turno (Sin señal ${timeAgo})` : (carMode === 'moving' ? 'En viaje' : 'Detenido')) : 'Sin turno activo';
         let statusLabelText = shiftStatusText;
         let statusColor = '#f59e0b';
-        if (effectiveStatus === 'DESCONEXION_IRREGULAR') {
-            statusLabelText = `🚨 DESCONEXIÓN IRREGULAR (Sin latido ${timeAgo})`;
-            statusColor = '#ef4444';
+        if (effectiveStatus === 'inactivo_sin_cerrar') {
+            statusLabelText = `⚪ Inactivo +${inactiveHours}h — posible turno sin cerrar`;
+            statusColor = '#94a3b8';
+        } else if (effectiveStatus === 'DESCONEXION_IRREGULAR' || effectiveStatus === 'sin_senal') {
+            statusLabelText = `🟠 Sin señal reciente (${timeAgo})`;
+            statusColor = '#f59e0b';
         } else if (effectiveStatus === 'FINALIZADO_TURNO') {
             statusLabelText = 'Turno Finalizado Formalmente';
             statusColor = '#94a3b8';
-        } else if (carMode === 'offline' || effectiveStatus === 'sin_senal') {
+        } else if (carMode === 'offline') {
             statusLabelText = `En turno (Sin señal ${timeAgo})`;
-            statusColor = '#94a3b8';
+            statusColor = '#f59e0b';
         } else if (effectiveStatus === 'logout_voluntario') {
             statusLabelText = 'Desconectado (Sesión Cerrada)';
             statusColor = '#94a3b8';
@@ -856,9 +859,14 @@ const RadarModule = (() => {
                     <span><span class="radar-popup-icon">🚦</span> Estado:</span>
                     <strong style="color: ${statusColor}">${statusLabelText}</strong>
                 </div>
-                ${effectiveStatus === 'DESCONEXION_IRREGULAR' ? `
-                <div class="radar-popup-row" style="color: #fecaca; font-weight: 800; background: rgba(153,27,27,0.92); padding: 8px 10px; border-radius: 8px; margin-top: 6px; border: 1.5px solid #ef4444; font-size: 11px;">
-                    🚨 Sin recepción de latidos (heartbeat) por más de 3 minutos sin cierre formal de turno.
+                ${effectiveStatus === 'inactivo_sin_cerrar' ? `
+                <div class="radar-popup-row" style="color:#e2e8f0; font-weight:700; background:rgba(71,85,105,0.55); padding:8px 10px; border-radius:8px; margin-top:6px; border:1px solid #94a3b8; font-size:11px; flex-direction:column; align-items:stretch; gap:6px;">
+                    <div>⚪ Inactivo +${inactiveHours}h — posible turno sin cerrar.</div>
+                    ${(isOwnerOrAdmin && shift && shift.id) ? `<button type="button" onclick="RadarModule.quickCloseShift('${shift.id}')" style="width:100%; padding:7px 10px; border:none; border-radius:8px; background:#f59e0b; color:#0f172a; font-weight:800; font-size:11.5px; cursor:pointer;">🔒 Cerrar turno</button>` : ''}
+                </div>
+                ` : (effectiveStatus === 'sin_senal' || effectiveStatus === 'DESCONEXION_IRREGULAR') ? `
+                <div class="radar-popup-row" style="color:#fde68a; font-weight:700; background:rgba(180,83,9,0.35); padding:8px 10px; border-radius:8px; margin-top:6px; border:1px solid #f59e0b; font-size:11px; flex-direction:column; align-items:stretch; gap:6px;">
+                    <div>🟠 Sin señal reciente (${timeAgo}) — posible pausa o corte momentáneo.</div>
                 </div>
                 ` : ''}
                 ${(data.permissions_ok === false || data.bg_location_ok === false || data.battery_optimization_ok === false) ? `
@@ -1133,7 +1141,7 @@ const RadarModule = (() => {
             if (res && res.isAlive) {
                 renderedCanonicalIds.add(canonicalId);
                 activeCount++;
-                if (res.isFresh && resolvedStatus !== 'logout_voluntario' && resolvedStatus !== 'FINALIZADO_TURNO' && resolvedStatus !== 'sin_senal' && resolvedStatus !== 'suspicious_disconnect' && resolvedStatus !== 'DESCONEXION_IRREGULAR') {
+                if (res.isFresh && resolvedStatus !== 'logout_voluntario' && resolvedStatus !== 'FINALIZADO_TURNO' && resolvedStatus !== 'sin_senal' && resolvedStatus !== 'inactivo_sin_cerrar' && resolvedStatus !== 'suspicious_disconnect' && resolvedStatus !== 'DESCONEXION_IRREGULAR') {
                     onlineCount++;
                 }
             }
@@ -1154,14 +1162,10 @@ const RadarModule = (() => {
                 const lastWarningTime = window._radarWarningCooldowns[warningCooldownKey] || 0;
                 const nowMs = Date.now();
 
-                // Solo disparar alertas de desconexión tras la gracia inicial y deduplicadas por canonicalId
-                if (newStatus === 'DESCONEXION_IRREGULAR' && res && res.isAlive && graceElapsedForAlert && (nowMs - lastWarningTime > 10 * 60 * 1000)) {
+                // Alerta moderada naranja solo para pérdida de señal reciente (6 min - 2h), nunca pánico rojo por turnos viejos +2h
+                if ((newStatus === 'sin_senal' || newStatus === 'DESCONEXION_IRREGULAR') && res && res.isAlive && graceElapsedForAlert && (nowMs - lastWarningTime > 10 * 60 * 1000)) {
                     window._radarWarningCooldowns[warningCooldownKey] = nowMs;
-                    if (prevStatus !== null) {
-                        playWarningBeep();
-                        speakRadarAlert(`¡Alerta! Desconexión irregular detectada en el móvil de ${firstName}.`);
-                    }
-                    showRadarWarning(`🚨 DESCONEXIÓN IRREGULAR: ${firstName}${plateText} lleva más de 3 min sin reportar latidos con turno en curso`, 'danger', `disc_${canonicalId}`);
+                    showRadarWarning(`🟠 ${firstName}${plateText}: sin señal reciente (> 6 min)`, 'warning', `disc_${canonicalId}`);
                 } else if (prevStatus !== null && graceElapsedForAlert && (nowMs - lastWarningTime > 10 * 60 * 1000)) {
                     if (newStatus === 'app_killed') {
                         window._radarWarningCooldowns[warningCooldownKey] = nowMs;
@@ -1317,6 +1321,18 @@ const RadarModule = (() => {
 
     function recenterFleet() {
         _fitBounds(true);
+    }
+
+    function quickCloseShift(shiftId) {
+        if (!shiftId) return;
+        close();
+        setTimeout(() => {
+            if (typeof ShiftsModule !== 'undefined' && typeof ShiftsModule.openAdminCloseShiftModal === 'function') {
+                ShiftsModule.openAdminCloseShiftModal(shiftId);
+            } else if (typeof Router !== 'undefined' && typeof Router.navigate === 'function') {
+                Router.navigate('shifts');
+            }
+        }, 80);
     }
 
     function _stopFirebaseListener() {
@@ -2287,7 +2303,7 @@ const RadarModule = (() => {
     // ============ PUBLIC API ============
 
     return {
-        renderDashboardButton, open, close, confirmAlert, dismissAlert, toggleVoice, toggleMapStyle, toggleCameras, playAudio, testAlerts, zoomIn, zoomOut, recenterFleet, loadTrafficAlerts: _loadTrafficAlerts,
+        renderDashboardButton, open, close, confirmAlert, dismissAlert, toggleVoice, toggleMapStyle, toggleCameras, playAudio, testAlerts, zoomIn, zoomOut, recenterFleet, quickCloseShift, loadTrafficAlerts: _loadTrafficAlerts,
         processRadarProximityAndSpeed, radarTrackingState, calculateDistanceFromCurrentLocation,
         _debug: {
             processPositionsSnapshot: _processPositionsSnapshot,

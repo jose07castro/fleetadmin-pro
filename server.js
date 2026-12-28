@@ -7404,6 +7404,8 @@ async function checkActiveDriverHeartbeats() {
         const positions = positionsSnap.val() || {};
         const fleets = (ctx && ctx.fleets) || {};
         const now = Date.now();
+        const SIGNAL_WARN_MS = (Number(process.env.HEARTBEAT_WARN_MINUTES) || 6) * 60 * 1000;     // 6 min default -> Sin señal reciente
+        const INACTIVE_SHIFT_MS = (Number(process.env.INACTIVE_SHIFT_HOURS) || 2) * 3600 * 1000; // 2h default -> Inactivo / posible turno sin cerrar
         const MAX_ABANDONED_SHIFT_MS = 24 * 3600 * 1000;
         const STALE_ANONYMOUS_MS = 24 * 3600 * 1000;
 
@@ -7428,7 +7430,10 @@ async function checkActiveDriverHeartbeats() {
                 for (const cid of candidateIds) {
                     const p = positions[cid];
                     if (!p) continue;
-                    const hb = Math.max(Number(p.last_heartbeat) || 0, p.updated_at ? new Date(p.updated_at).getTime() : 0);
+                    const rawHb = Number(p.last_heartbeat) || 0;
+                    const normHb = (rawHb > 0 && rawHb < 1e12) ? rawHb * 1000 : rawHb;
+                    const updMs = p.updated_at ? new Date(p.updated_at).getTime() : 0;
+                    const hb = Math.max(normHb, isNaN(updMs) ? 0 : updMs);
                     if (hb > bestHb) {
                         bestHb = hb;
                         bestPosKey = cid;
@@ -7438,7 +7443,23 @@ async function checkActiveDriverHeartbeats() {
 
                 if (!bestPosData || !bestPosKey || bestHb <= 0) continue;
 
-                const timeDiffMs = now - bestHb;
+                let timeDiffMs = Math.max(0, now - bestHb);
+
+                // Unificar actividad con el último punto de recorrido GPS en shift_routes si el heartbeat parece demorado
+                if (timeDiffMs > SIGNAL_WARN_MS && shift.id) {
+                    try {
+                        const rSnap = await db.ref(`fleets/${fleetId}/shift_routes/${shift.id}`).limitToLast(1).once('value');
+                        const rVal = rSnap.val();
+                        if (rVal && typeof rVal === 'object') {
+                            const lastPt = Object.values(rVal)[0];
+                            const ptTs = lastPt ? (Number(lastPt.timestamp) || 0) : 0;
+                            if (ptTs > bestHb) {
+                                bestHb = ptTs;
+                                timeDiffMs = Math.max(0, now - bestHb);
+                            }
+                        }
+                    } catch (_) {}
+                }
 
                 // Turno abandonado > 24h sin latidos: limpiar posición fantasma del mapa (sin alterar historial en shifts)
                 if (timeDiffMs > MAX_ABANDONED_SHIFT_MS) {
@@ -7455,13 +7476,14 @@ async function checkActiveDriverHeartbeats() {
                     continue;
                 }
 
-                // Si hubo cierre formal de turno o logout voluntario, propagar a todos los alias si algún nodo quedó desincronizado
+                // Si hubo cierre formal de turno o logout voluntario, preservar estado cerrado
                 if (bestPosData.status === 'FINALIZADO_TURNO' || bestPosData.shift_status === 'FINALIZADO_TURNO' || bestPosData.status === 'logout_voluntario') {
                     continue;
                 }
 
-                // Si el chofer estaba marcado en desconexión irregular/sospechosa pero volvió a enviar latidos (< 2 min)
-                if ((bestPosData.status === 'DESCONEXION_IRREGULAR' || bestPosData.status === 'suspicious_disconnect' || bestPosData.status === 'gps_desactivado') && timeDiffMs < 2 * 60 * 1000) {
+                // Si volvió a enviar GPS o heartbeat dentro del margen saludable -> restaurar a active
+                const STALE_FLAGS = new Set(['DESCONEXION_IRREGULAR', 'suspicious_disconnect', 'gps_desactivado', 'sin_senal', 'inactivo_sin_cerrar']);
+                if (STALE_FLAGS.has(bestPosData.status) && timeDiffMs <= SIGNAL_WARN_MS) {
                     console.log(`✅ [HEARTBEAT] Chofer ${bestPosKey} (${bestPosData.driverName || 'Chofer'}) reconectado. Restaurando estado a 'active' / 'IN_PROGRESS'.`);
                     await db.ref(`driver_positions/${bestPosKey}`).update({
                         status: 'active',
@@ -7471,33 +7493,48 @@ async function checkActiveDriverHeartbeats() {
                     continue;
                 }
 
-                // Evitar re-notificar si ya está marcado como DESCONEXION_IRREGULAR o gps_desactivado
-                if (bestPosData.status === 'DESCONEXION_IRREGULAR' || bestPosData.status === 'gps_desactivado') {
+                // Más de 2h sin actividad -> estado neutro "inactivo_sin_cerrar" (posible turno olvidado sin cerrar)
+                if (timeDiffMs > INACTIVE_SHIFT_MS) {
+                    if (bestPosData.status !== 'inactivo_sin_cerrar') {
+                        const driverName = bestPosData.driverName || shift.driverName || 'Chofer';
+                        const hrs = Math.floor(timeDiffMs / 3600000);
+                        console.log(`⚪ [HEARTBEAT] Driver ${bestPosKey} (${driverName}) inactivo hace ${hrs}h. Marcando inactivo_sin_cerrar.`);
+                        await db.ref(`driver_positions/${bestPosKey}`).update({
+                            status: 'inactivo_sin_cerrar',
+                            shift_status: 'inactivo_sin_cerrar',
+                            last_heartbeat_gap: timeDiffMs
+                        });
+                    }
                     continue;
                 }
 
-                // Más de 3 minutos (180,000 ms) sin latidos y sin evento FINALIZADO_TURNO → DESCONEXION_IRREGULAR
-                if (timeDiffMs > 3 * 60 * 1000) {
+                // Entre 6 min y 2h sin datos -> alerta moderada "sin_senal"
+                if (timeDiffMs > SIGNAL_WARN_MS) {
+                    if (bestPosData.status === 'sin_senal' || bestPosData.status === 'gps_desactivado' || bestPosData.status === 'DESCONEXION_IRREGULAR') {
+                        continue;
+                    }
                     const driverName = bestPosData.driverName || shift.driverName || 'Chofer';
-                    console.log(`🚨 [HEARTBEAT] Driver ${bestPosKey} (${driverName}) sin latidos por ${Math.round(timeDiffMs/1000)}s (>3 min) con turno IN_PROGRESS. Marcando DESCONEXION_IRREGULAR.`);
-                    
+                    const mins = Math.round(timeDiffMs / 60000);
+                    console.log(`🟠 [HEARTBEAT] Driver ${bestPosKey} (${driverName}) sin señal reciente por ${mins} min con turno abierto. Marcando sin_senal.`);
+
                     await db.ref(`driver_positions/${bestPosKey}`).update({
-                        status: 'DESCONEXION_IRREGULAR',
-                        shift_status: 'DESCONEXION_IRREGULAR',
+                        status: 'sin_senal',
+                        shift_status: 'sin_senal',
                         last_heartbeat_gap: timeDiffMs
                     });
 
                     await db.ref(`fleets/${fleetId}/driver_status_logs`).push({
-                        event: 'DESCONEXION_IRREGULAR',
+                        event: 'sin_senal',
                         driverId: bestPosKey,
                         driverName: driverName,
                         shiftId: shift.id || null,
+                        gapMinutes: mins,
                         timestamp: now
                     });
 
                     WhatsappBot.sendPushToAdmins(
-                        `🚨 Desconexión Irregular`,
-                        `El chofer ${driverName} lleva más de 3 minutos sin reportar latidos con turno activo en curso.`
+                        `🟠 Sin señal reciente`,
+                        `El chofer ${driverName} lleva ${mins} minutos sin reportar señal con turno abierto.`
                     );
                 }
             }
